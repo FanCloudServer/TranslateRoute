@@ -113,16 +113,21 @@ impl DeepLxConfig {
             if node.url.trim().len() > 2_048 {
                 return Err(format!("第 {} 个 DeepLX 节点 URL 过长", index + 1));
             }
-            let parsed = Url::parse(node.url.trim())
+            let template = node.url.trim();
+            let parsed = Url::parse(&template.replace("{{apiKey}}", "deeplx-api-key-placeholder"))
                 .map_err(|_| format!("第 {} 个 DeepLX 节点 URL 无效", index + 1))?;
             if !matches!(parsed.scheme(), "http" | "https")
                 || parsed.host_str().is_none()
                 || !parsed.username().is_empty()
                 || parsed.password().is_some()
-                || parsed.query().is_some()
                 || parsed.fragment().is_some()
+                || (template.contains("{{apiKey}}")
+                    && parsed.host_str().unwrap_or_default().contains("deeplx-api-key-placeholder"))
             {
                 return Err(format!("第 {} 个 DeepLX 节点 URL 格式不受支持", index + 1));
+            }
+            if template.contains("{{apiKey}}") && node.token.trim().is_empty() {
+                return Err(format!("第 {} 个 DeepLX 节点 URL 使用占位符时必须配置 API Key", index + 1));
             }
             let host = parsed.host_str().unwrap_or_default()
                 .trim_start_matches('[')
@@ -175,7 +180,7 @@ pub struct DeepLxTranslation {
     pub latency_ms: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct NodeStats {
     avg_latency_ms: Option<u64>,
     success_count: u64,
@@ -185,21 +190,6 @@ struct NodeStats {
     cooldown_until: Option<DateTime<Utc>>,
     last_success_at: Option<DateTime<Utc>>,
     last_error: Option<String>,
-}
-
-impl Default for NodeStats {
-    fn default() -> Self {
-        Self {
-            avg_latency_ms: None,
-            success_count: 0,
-            failure_count: 0,
-            consecutive_failures: 0,
-            in_flight: 0,
-            cooldown_until: None,
-            last_success_at: None,
-            last_error: None,
-        }
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -321,8 +311,8 @@ impl DeepLxManager {
                 failure_count: stat.failure_count,
                 consecutive_failures: stat.consecutive_failures,
                 in_flight: stat.in_flight,
-                cooldown_until: stat.cooldown_until.map(|value| crate::db::iso(value)),
-                last_success_at: stat.last_success_at.map(|value| crate::db::iso(value)),
+                cooldown_until: stat.cooldown_until.map(crate::db::iso),
+                last_success_at: stat.last_success_at.map(crate::db::iso),
                 last_error: stat.last_error,
             }
         }).collect();
@@ -430,11 +420,11 @@ impl DeepLxManager {
         payload: &Value,
         timeout_ms: u64,
     ) -> Result<Value, String> {
-        let endpoint = node_endpoint(&node.url)?;
+        let endpoint = node_endpoint(node)?;
         let mut request = self.http.post(endpoint)
             .timeout(Duration::from_millis(timeout_ms))
             .json(payload);
-        if !node.token.is_empty() {
+        if !node.url.contains("{{apiKey}}") && !node.token.is_empty() {
             request = request.bearer_auth(&node.token);
         }
         let response = request.send().await.map_err(|error| {
@@ -534,19 +524,25 @@ fn enabled_nodes_retry_after(
     config.nodes.iter()
         .filter(|node| node.enabled)
         .filter_map(|node| stats.get(&node.id).and_then(|stat| stat.cooldown_until.as_ref()))
-        .map(|until| until.signed_duration_since(now.clone()).num_seconds().max(1) as u64)
+        .map(|until| until.signed_duration_since(now).num_seconds().max(1) as u64)
         .min()
         .unwrap_or(config.cooldown_secs)
 }
 
-fn node_endpoint(value: &str) -> Result<String, String> {
-    let mut url = Url::parse(value).map_err(|_| "invalid_url".to_string())?;
-    let path = url.path().trim_end_matches('/');
-    if !path.ends_with("/translate") && path != "translate" {
-        let next = if path.is_empty() { "/translate".to_string() } else { format!("{path}/translate") };
-        url.set_path(&next);
+fn node_endpoint(node: &DeepLxNode) -> Result<Url, String> {
+    // Encode the token as a URL component so &, /, #, etc. cannot change routing.
+    let mut encoded = String::new();
+    for byte in node.token.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(encoded, "%{byte:02X}");
+        }
     }
-    Ok(url.to_string())
+    let endpoint = node.url.trim().replace("{{apiKey}}", &encoded);
+    // Use the exact configured endpoint; never append /translate.
+    Url::parse(&endpoint).map_err(|_| "invalid_url".to_string())
 }
 
 fn mask_secret(value: &str) -> Option<String> {
@@ -590,7 +586,7 @@ mod tests {
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
-        format!("http://{address}")
+        format!("http://{address}/translate")
     }
 
     fn node(id: &str, url: String) -> DeepLxNode {
@@ -649,9 +645,16 @@ mod tests {
     }
 
     #[test]
-    fn endpoint_builder_appends_translate_only_when_needed() {
-        assert_eq!(node_endpoint("https://deeplx.example.test").unwrap(), "https://deeplx.example.test/translate");
-        assert_eq!(node_endpoint("https://deeplx.example.test/translate").unwrap(), "https://deeplx.example.test/translate");
+    fn endpoint_builder_preserves_paths_and_encodes_token_templates() {
+        let mut config = node("test", "https://deeplx.example.test/custom/".to_string());
+        assert_eq!(node_endpoint(&config).unwrap().as_str(), "https://deeplx.example.test/custom/");
+        config.token = "a/b&c +?#中".to_string();
+        config.url = "https://deeplx.example.test/translate?token={{apiKey}}&mode=free".to_string();
+        let url = node_endpoint(&config).unwrap();
+        assert_eq!(url.query_pairs().find(|(key, _)| key == "token").unwrap().1, config.token);
+        assert_eq!(url.query_pairs().find(|(key, _)| key == "mode").unwrap().1, "free");
+        config.url = "https://deeplx.example.test/{{apiKey}}/translate".to_string();
+        assert_eq!(node_endpoint(&config).unwrap().path(), "/a%2Fb%26c%20%2B%3F%23%E4%B8%AD/translate");
     }
 
     #[test]
@@ -663,6 +666,61 @@ mod tests {
         };
         assert!(config.validate().is_ok());
         config.nodes[0].url = "http://deeplx.example.test/translate".to_string();
+        assert!(config.validate().is_err());
+    }
+
+    #[tokio::test]
+    async fn full_endpoint_supports_header_query_and_path_authentication() {
+        for mode in ["header", "query", "path"] {
+            let encoded = ["a", "2Fb", "26c", "20", "2B", "3F", "23"].join("%");
+            let expected_uri = match mode {
+                "query" => format!("/custom/endpoint/?{}={encoded}&mode=free", "token"),
+                "path" => "/a%2Fb%26c%20%2B%3F%23/translate".to_string(),
+                _ => "/custom/endpoint/?mode=free".to_string(),
+            };
+            let app = Router::new().fallback(move |uri: axum::http::Uri, headers: axum::http::HeaderMap| async move {
+                assert_eq!(uri.to_string(), expected_uri);
+                if mode == "header" {
+                    assert_eq!(headers["authorization"], "Bearer a/b&c +?#");
+                } else {
+                    assert!(headers.get("authorization").is_none());
+                }
+                Json(json!({"code": 200, "data": "translated"}))
+            });
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            let path = match mode {
+                "query" => "/custom/endpoint/?token={{apiKey}}&mode=free",
+                "path" => "/{{apiKey}}/translate",
+                _ => "/custom/endpoint/?mode=free",
+            };
+            let mut upstream = node(mode, format!("http://{address}{path}"));
+            upstream.token = "a/b&c +?#".to_string();
+            let manager = DeepLxManager::new();
+            manager.apply_config(DeepLxConfig {
+                enabled: true,
+                nodes: vec![upstream],
+                ..DeepLxConfig::default()
+            }, 1).unwrap();
+            assert_eq!(manager.translate_text("hello", "EN", "ZH").await.unwrap().response["data"], "translated");
+            task.abort();
+        }
+    }
+
+    #[test]
+    fn config_rejects_token_placeholders_in_hosts_and_missing_keys() {
+        let mut config = DeepLxConfig {
+            enabled: true,
+            nodes: vec![node("template", "https://deeplx.example.test/translate?token={{apiKey}}".to_string())],
+            ..DeepLxConfig::default()
+        };
+        assert!(config.validate().is_err());
+        config.nodes[0].token = "secret".to_string();
+        assert!(config.validate().is_ok());
+        config.nodes[0].url = "https://{{apiKey}}.example.test/translate".to_string();
         assert!(config.validate().is_err());
     }
 }

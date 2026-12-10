@@ -1,7 +1,7 @@
 {
   "name": "translateroute",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "type": "module",
   "description": "TranslateRoute desktop translation router",
   "scripts": {
@@ -28,4 +28,3 @@
     "vite": "^6.0.5"
   }
 }
-

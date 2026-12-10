@@ -98,7 +98,9 @@ cargo clippy --manifest-path src-tauri/crates/translateroute-core/Cargo.toml --a
 - 兼容别名：`/deeplx/translate`
 - 请求体采用 DeepLX 格式：`text`、`source_lang`、`target_lang`，其他字段会透传到上游节点。
 - 节点按实测 EWMA 延迟择优；未测速节点按云端列表顺序探测。节点失败后进入可配置冷却期，当前请求自动切换下一个节点。
-- 每个节点可配置独立 Bearer Token；本机接口使用与其他本地接口相同的可选 Bearer API Key。
+- 节点地址填写完整接口路径，不自动追加 `/translate`。每个节点的 API Key 只填 Token 值，默认通过 Bearer 请求头发送；无需鉴权时可留空。
+- 支持查询参数 `https://deeplx.example.com/translate?token={{apiKey}}` 和路径 `https://deeplx.example.com/{{apiKey}}/translate`。保留双花括号占位符，API Key 仍单独填写；替换时自动编码，使用占位符时不额外发送 Bearer 请求头。
+- 本机接口使用与其他本地接口相同的可选 Bearer API Key，与节点 API Key 分开配置。
 - 「DeepLX」标签页显示同步版本、节点延迟/成功率/冷却状态，并提供一次真实上游翻译测试。
 
 节点密钥由服务器管理后台维护，并随受保护的 bootstrap 下发；桌面端本地 SQLite 保存最近一次同步的节点池快照（数据库文件权限为 `0600`），用于断网启动。节点统计仅保存在当前进程内，应用重启后重新测量。

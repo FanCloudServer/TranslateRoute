@@ -416,7 +416,7 @@ async fn deeplx_compatible_translate_route_uses_local_auth_and_returns_upstream_
         nodes: vec![DeepLxNode {
             id: "local-node".to_string(),
             name: "Local test".to_string(),
-            url: format!("http://{upstream_addr}"),
+            url: format!("http://{upstream_addr}/translate"),
             enabled: true,
             token: String::new(),
         }],

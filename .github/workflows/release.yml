@@ -103,7 +103,12 @@ jobs:
           tagName: v__VERSION__
           releaseName: "TranslateRoute v__VERSION__"
           releaseBody: |
-            TranslateRoute desktop release.
+            TranslateRoute v0.1.5 — DeepLX node pool.
+
+            - Sync DeepLX nodes from the management panel; inspect node health and test translation in the desktop app.
+            - Automatically select nodes by latency and fail over with cooldown after errors.
+            - Respect the complete endpoint URL; support Bearer API keys and {{apiKey}} placeholders in URL paths or query parameters.
+            - Fix IPv6 loopback handling and clarify the separate local API key.
 
             - Windows x64: `.msi` / `.exe`
             - macOS Apple Silicon: `.dmg`
