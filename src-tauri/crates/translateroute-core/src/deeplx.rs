@@ -534,7 +534,7 @@ fn enabled_nodes_retry_after(
     config.nodes.iter()
         .filter(|node| node.enabled)
         .filter_map(|node| stats.get(&node.id).and_then(|stat| stat.cooldown_until.as_ref()))
-        .map(|until| until.signed_duration_since(now).num_seconds().max(1) as u64)
+        .map(|until| until.signed_duration_since(now.clone()).num_seconds().max(1) as u64)
         .min()
         .unwrap_or(config.cooldown_secs)
 }
