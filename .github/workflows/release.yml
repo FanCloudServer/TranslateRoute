@@ -7,6 +7,7 @@ on:
       - "v*"
     paths:
       - "src-tauri/tauri.conf.json"
+      - ".github/workflows/release.yml"
   workflow_dispatch:
 
 permissions:
@@ -32,7 +33,7 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import json, os, re, urllib.request, urllib.error
+          import json, os, re, subprocess, urllib.request, urllib.error
           from pathlib import Path
           version = json.loads(Path("src-tauri/tauri.conf.json").read_text())["version"]
           assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version), version
@@ -56,9 +57,17 @@ jobs:
           rel = get(f"/repos/{repo}/releases/tags/{tag}")
           publish = not (rel and not rel.get("draft"))
           if publish:
-              tagged = get(f"/repos/{repo}/commits/{tag}")
+              # A nonexistent tag may produce HTTP 422 from the commits API.
+              # Query the exact Git tag instead; no match is a valid result.
+              ref = "refs/tags/" + tag
+              lines = subprocess.check_output(
+                  ["git", "ls-remote", "origin", ref, ref + "^{}"],
+                  text=True, timeout=30,
+              ).splitlines()
+              refs = dict((name, value) for value, name in (line.split() for line in lines))
+              tagged = refs.get(ref + "^{}", refs.get(ref))
               if tagged:
-                  assert tagged["sha"] == os.environ["HEAD_SHA"], "Existing tag points to a different commit"
+                  assert tagged == os.environ["HEAD_SHA"], "Existing tag points to a different commit"
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write(f"tag={tag}\npublish={str(publish).lower()}\n")
           PY
