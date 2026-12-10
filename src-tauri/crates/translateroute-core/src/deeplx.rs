@@ -66,7 +66,9 @@ pub struct DeepLxConfig {
     pub enabled: bool,
     pub nodes: Vec<DeepLxNode>,
     pub timeout_ms: u64,
+    /// Legacy field retained for sync compatibility; node cooldown is no longer used.
     pub cooldown_secs: u64,
+    /// Legacy field retained for sync compatibility; all enabled nodes are always tried.
     pub max_attempts: usize,
 }
 
@@ -89,12 +91,6 @@ impl DeepLxConfig {
         }
         if !(1_000..=60_000).contains(&self.timeout_ms) {
             return Err("DeepLX timeout_ms 必须在 1000–60000 之间".to_string());
-        }
-        if !(5..=3_600).contains(&self.cooldown_secs) {
-            return Err("DeepLX cooldown_secs 必须在 5–3600 之间".to_string());
-        }
-        if !(1..=MAX_NODES).contains(&self.max_attempts) {
-            return Err(format!("DeepLX max_attempts 必须在 1–{MAX_NODES} 之间"));
         }
         let mut ids = std::collections::HashSet::new();
         for (index, node) in self.nodes.iter().enumerate() {
@@ -161,6 +157,7 @@ pub struct DeepLxNodeStatus {
     pub failure_count: u64,
     pub consecutive_failures: u32,
     pub in_flight: u32,
+    /// Always None; retained for response compatibility with older clients.
     pub cooldown_until: Option<String>,
     pub last_success_at: Option<String>,
     pub last_error: Option<String>,
