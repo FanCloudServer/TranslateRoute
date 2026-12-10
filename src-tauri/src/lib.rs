@@ -16,8 +16,6 @@ use translateroute_core::{
 
 const MAIN_TRAY_ID: &str = "main-tray";
 const RELEASE_LATEST_URL: &str = "https://github.com/FanCloudServer/TranslateRoute/releases/latest";
-const GITHUB_LATEST_RELEASE_API: &str =
-    "https://api.github.com/repos/FanCloudServer/TranslateRoute/releases/latest";
 const UPDATE_PROGRESS_EVENT: &str = "update-progress";
 
 /// Monochrome glyph for macOS menu bars / light taskbars.
@@ -681,12 +679,12 @@ fn emit_update_progress(
     }
 }
 
-/// Second-chance check against the public GitHub Releases API.
+/// Second-chance check against the public GitHub Releases redirect URL.
 ///
-/// Used when the signed updater manifest (`latest.json`) is missing or the
-/// updater endpoint is unreachable. Such releases cannot be installed
-/// in-app because there is no signed artifact metadata, so the result is
-/// always `can_auto_install: false`.
+/// Uses `github.com/.../releases/latest` instead of `api.github.com` to avoid
+/// anonymous 60 req/hour IP rate limits. Used when the signed updater manifest
+/// (`latest.json`) is missing or unreachable; such checks cannot auto-install
+/// because there is no signed artifact metadata.
 async fn check_update_via_github(current_version: &str) -> Result<UpdateCheckResult, String> {
     let client = reqwest::Client::builder()
         .user_agent(format!("TranslateRoute/{current_version}"))
@@ -695,8 +693,7 @@ async fn check_update_via_github(current_version: &str) -> Result<UpdateCheckRes
         .map_err(|error| format!("无法初始化更新检查：{error}"))?;
 
     let response = client
-        .get(GITHUB_LATEST_RELEASE_API)
-        .header("Accept", "application/vnd.github+json")
+        .head(RELEASE_LATEST_URL)
         .send()
         .await
         .map_err(|error| format!("无法连接 GitHub Releases：{error}"))?;
@@ -708,47 +705,35 @@ async fn check_update_via_github(current_version: &str) -> Result<UpdateCheckRes
         ));
     }
 
-    let release: serde_json::Value = response
-        .json()
-        .await
-        .map_err(|error| format!("无法解析 GitHub Releases 响应：{error}"))?;
-
-    let latest_version = release
-        .get("tag_name")
-        .and_then(|value| value.as_str())
+    let final_url = response.url().clone();
+    let tag = final_url
+        .path()
+        .rsplit("/releases/tag/")
+        .next()
+        .filter(|segment| *segment != final_url.path())
+        .map(|segment| segment.trim_matches('/'))
         .map(normalize_version)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| "GitHub Releases 响应缺少版本号".to_string())?
+        .ok_or_else(|| "GitHub Releases 未返回有效版本号".to_string())?
         .to_string();
 
-    let available = is_newer_version(&latest_version, current_version);
-    let notes = release
-        .get("body")
-        .and_then(|value| value.as_str())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-    let pub_date = release
-        .get("published_at")
-        .and_then(|value| value.as_str())
-        .map(str::to_string);
-    let release_url = release
-        .get("html_url")
-        .and_then(|value| value.as_str())
-        .filter(|value| value.starts_with("https://"))
-        .unwrap_or(RELEASE_LATEST_URL)
-        .to_string();
+    let available = is_newer_version(&tag, current_version);
+    let release_url = if final_url.scheme() == "https" {
+        final_url.into()
+    } else {
+        RELEASE_LATEST_URL.to_string()
+    };
 
     Ok(UpdateCheckResult {
         current_version: current_version.to_string(),
         available,
-        latest_version: Some(latest_version),
-        notes,
-        pub_date,
+        latest_version: Some(tag),
+        notes: None,
+        pub_date: None,
         can_auto_install: false,
         release_url,
         fallback_reason: available
-            .then(|| "该版本未提供自动更新清单，请前往 Release 页面下载".to_string()),
+            .then(|| "自动更新通道暂不可用，请前往 Release 页面下载".to_string()),
     })
 }
 

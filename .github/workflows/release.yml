@@ -103,22 +103,150 @@ jobs:
           tagName: v__VERSION__
           releaseName: "TranslateRoute v__VERSION__"
           releaseBody: |
-            TranslateRoute v0.1.7 — DeepLX node pool & desktop UI fixes.
+            TranslateRoute v0.1.8 — Direct CDN auto-updater & atomic release publishing.
 
             - Sync DeepLX nodes from the management panel; inspect node health and test translation in the desktop app.
             - Automatically select nodes by latency and fail over with cooldown after errors.
             - Respect the complete endpoint URL; support Bearer API keys and {{apiKey}} placeholders in URL paths or query parameters.
             - Fix IPv6 loopback handling and clarify the separate local API key.
             - Open Release links in the system default browser and refine macOS select styling.
+            - Use direct GitHub Release download URLs in latest.json and redirect-based update fallback to avoid GitHub API 403 rate limits.
 
             - Windows x64: `.msi` / `.exe`
             - macOS Apple Silicon: `.dmg`
             - macOS Intel: `.dmg`
 
             Configure the ARM sync address and `EDGE_SYNC_TOKEN` after installing.
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
           updaterJsonPreferNsis: true
           releaseAssetNamePattern: "[name]_[version]_${{ matrix.os_label }}_[arch][setup][ext]"
           args: ${{ matrix.args }}
+
+  publish:
+    name: publish release
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Rewrite latest.json to direct download URLs and publish draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import urllib.request
+
+          token = os.environ["GH_TOKEN"]
+          repo = os.environ["REPO"]
+          ref_name = os.environ["REF_NAME"]
+
+          def api_json(path, method="GET", body=None):
+              url = f"https://api.github.com{path}" if path.startswith("/") else path
+              headers = {
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "TranslateRoute-Release-Publisher/1.0",
+              }
+              data = None
+              if body is not None:
+                  data = json.dumps(body).encode("utf-8")
+                  headers["Content-Type"] = "application/json"
+              req = urllib.request.Request(url, data=data, headers=headers, method=method)
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  raw = resp.read()
+                  return json.loads(raw.decode("utf-8")) if raw else None
+
+          releases = api_json(f"/repos/{repo}/releases?per_page=20")
+          target = None
+          for rel in releases:
+              if rel.get("tag_name") == ref_name:
+                  target = rel
+                  break
+          if target is None and not ref_name.startswith("v"):
+              for rel in releases:
+                  if rel.get("draft"):
+                      target = rel
+                      break
+          assert target is not None, f"Could not find release for {ref_name}"
+
+          release_id = target["id"]
+          tag_name = target["tag_name"]
+          assets = api_json(f"/repos/{repo}/releases/{release_id}/assets?per_page=100")
+
+          id_to_direct = {}
+          latest_asset = None
+          for asset in assets:
+              direct_url = f"https://github.com/{repo}/releases/download/{tag_name}/{asset['name']}"
+              id_to_direct[str(asset["id"])] = direct_url
+              if asset["name"] == "latest.json":
+                  latest_asset = asset
+
+          assert latest_asset is not None, "latest.json missing from draft release"
+
+          req = urllib.request.Request(
+              latest_asset["url"],
+              headers={
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/octet-stream",
+                  "User-Agent": "TranslateRoute-Release-Publisher/1.0",
+              },
+          )
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              manifest = json.loads(resp.read().decode("utf-8"))
+
+          platforms = manifest.get("platforms", {})
+          required_platforms = [
+              "windows-x86_64",
+              "windows-x86_64-nsis",
+              "windows-x86_64-msi",
+              "darwin-aarch64",
+              "darwin-x86_64",
+          ]
+          missing = [p for p in required_platforms if p not in platforms]
+          assert not missing, f"latest.json missing platforms: {missing}"
+
+          for plat, entry in platforms.items():
+              url = entry.get("url", "")
+              match = re.search(r"/releases/assets/(\d+)$", url)
+              if match:
+                  aid = match.group(1)
+                  assert aid in id_to_direct, f"Unknown asset id {aid} for {plat}"
+                  entry["url"] = id_to_direct[aid]
+              assert "api.github.com" not in entry["url"], f"API URL still present for {plat}: {entry['url']}"
+              assert entry["url"].startswith(f"https://github.com/{repo}/releases/download/"), f"Unexpected URL for {plat}: {entry['url']}"
+
+          updated_bytes = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+          # Replace latest.json asset in draft release
+          api_json(f"/repos/{repo}/releases/assets/{latest_asset['id']}", method="DELETE")
+
+          upload_url = f"https://uploads.github.com/repos/{repo}/releases/{release_id}/assets?name=latest.json"
+          upload_req = urllib.request.Request(
+              upload_url,
+              data=updated_bytes,
+              headers={
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "Content-Type": "application/json",
+                  "User-Agent": "TranslateRoute-Release-Publisher/1.0",
+              },
+              method="POST",
+          )
+          with urllib.request.urlopen(upload_req, timeout=30) as resp:
+              assert resp.status in (200, 201), f"Upload failed: {resp.status}"
+
+          # Publish the draft release atomically after all assets and latest.json are ready
+          api_json(
+              f"/repos/{repo}/releases/{release_id}",
+              method="PATCH",
+              body={"draft": False, "make_latest": "true"},
+          )
+          print(f"Published {tag_name} with direct download URLs for {sorted(platforms.keys())}")
+          PY
 
