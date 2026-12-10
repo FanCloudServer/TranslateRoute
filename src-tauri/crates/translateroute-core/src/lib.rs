@@ -7,6 +7,7 @@
 pub mod config;
 pub mod db;
 pub mod deeplx;
+pub mod dlx_supervisor;
 pub mod lang;
 pub mod orchestrator;
 pub mod parser;

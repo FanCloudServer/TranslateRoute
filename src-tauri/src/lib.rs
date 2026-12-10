@@ -30,12 +30,14 @@ const MAX_CUSTOM_TRAY_ICON_BYTES: u64 = 2 * 1024 * 1024;
 
 struct AppRuntime {
     runtime: Arc<ProxyRuntime>,
+    dlx: Arc<translateroute_core::dlx_supervisor::DlxSupervisor>,
     quitting: AtomicBool,
 }
 
 #[derive(Debug, Serialize)]
 struct DeepLxPanelView {
     config: DeepLxStatusView,
+    builtin_dlx: translateroute_core::dlx_supervisor::DlxStatus,
     local_endpoint: String,
     sync_configured: bool,
 }
@@ -381,8 +383,10 @@ fn build_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 let state = app.state::<AppRuntime>();
                 state.quitting.store(true, Ordering::SeqCst);
                 let runtime = state.runtime.clone();
+                let dlx = state.dlx.clone();
                 let app_handle = app.clone();
                 tauri::async_runtime::spawn(async move {
+                    dlx.shutdown();
                     runtime.stop().await;
                     app_handle.exit(0);
                 });
@@ -544,9 +548,15 @@ fn get_deeplx_status(state: State<'_, AppRuntime>) -> DeepLxPanelView {
     let status = state.runtime.status();
     DeepLxPanelView {
         config: state.runtime.deeplx_status(),
+        builtin_dlx: state.dlx.status(),
         local_endpoint: format!("http://127.0.0.1:{}/translate", status.port),
         sync_configured: status.sync_configured,
     }
+}
+
+#[tauri::command]
+fn set_builtin_dlx(state: State<'_, AppRuntime>, enabled: bool) -> Result<(), String> {
+    state.dlx.set_enabled(enabled)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -896,6 +906,7 @@ async fn install_update(app: AppHandle, state: State<'_, AppRuntime>) -> Result<
     // Release the local 127.0.0.1 listener before the new build starts so the
     // fresh process can bind the same port immediately.
     state.quitting.store(true, Ordering::SeqCst);
+    state.dlx.shutdown();
     state.runtime.stop().await;
 
     app.restart()
@@ -922,8 +933,16 @@ pub fn run() {
                 }
             }
 
+            let binary = std::env::current_exe()?.with_file_name(if cfg!(windows) {
+                "translateroute-dlx.exe"
+            } else {
+                "translateroute-dlx"
+            });
+            let dlx = Arc::new(translateroute_core::dlx_supervisor::DlxSupervisor::new(
+                runtime.state().shared.clone(), binary, data_dir,
+            ));
             app.manage(AppRuntime {
-                runtime,
+                runtime, dlx,
                 quitting: AtomicBool::new(false),
             });
 
@@ -958,8 +977,10 @@ pub fn run() {
                                 api.prevent_close();
                                 state.quitting.store(true, Ordering::SeqCst);
                                 let runtime = state.runtime.clone();
+                                let dlx = state.dlx.clone();
                                 let app_handle = app_handle.clone();
                                 tauri::async_runtime::spawn(async move {
+                                    dlx.shutdown();
                                     runtime.stop().await;
                                     app_handle.exit(0);
                                 });
@@ -979,6 +1000,7 @@ pub fn run() {
             clear_cache,
             get_logs,
             get_deeplx_status,
+            set_builtin_dlx,
             test_deeplx,
             quick_translate,
             check_update,
@@ -988,6 +1010,9 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building TranslateRoute")
         .run(|_app_handle, _event| {
+            if matches!(&_event, tauri::RunEvent::Exit) {
+                _app_handle.state::<AppRuntime>().dlx.shutdown();
+            }
             // macOS keeps running without a tray icon; the Dock icon reopens
             // the (hidden) main window.
             #[cfg(target_os = "macos")]

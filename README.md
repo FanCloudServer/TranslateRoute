@@ -137,3 +137,11 @@ GitHub Actions 会先运行 Rust 核心测试、clippy、TypeScript 检查与前
 - Rust 核心：解析、语种、三家签名、路由/熔断、SQLite、本地 HTTP JSON/SSE、同步幂等。
 - 前端：`tsc -b` 严格类型检查 + Vite 生产构建。
 - 桌面壳：GitHub Actions 在 Windows / macOS 原生环境中编译、打包并验证产物生成。
+
+## 内置 DLX（实验性）
+
+在 DeepLX 页启用「内置 DLX 服务」，桌面端会持久化本机启用状态并自动启动、监控子进程；首次安装默认关闭。FluentRead 仍填写桌面端原有的 `http://127.0.0.1:19009/translate`（以实际设置端口为准），Token 使用本地 API Key。建议设置本地 API Key，避免其他本机网页或程序调用。内置节点独立于 ARM 同步配置，即使未配置 ARM 也可使用。与已启用远程节点共用调度器，远程节点关闭不影响内置节点。
+
+DLX 使用非官方在线接口，须遵守上游服务条款及限流；不是离线翻译，也不保证可用。固定上游 commit `862881f03a499572c2683742590430cbcc2ac9a7`，MIT 许可证见 `third_party/DLX-LICENSE.txt`。内部动态端口只监听回环地址，随机 Token 经 stdin 传递，父进程退出关闭管道。仅支持单文本接口；超过 1500 UTF-16 单元、非支持语种或标签模式时跳过内置节点，不进行自动分段。进程运行状态与上游真实翻译可用性分开。
+
+本地开发/打包前安装 Go 1.27、Git、Python 3，执行 `python3 scripts/prepare-dlx.py`（Windows 使用 `python`），随后运行原 Tauri 开发或构建命令。跨平台构建时使用 `--target <Rust target triple>`。发布工作流自动构建对应平台的 Go 二进制；安装用户无需安装 Go 或 Docker。

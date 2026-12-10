@@ -45,7 +45,13 @@
     ],
     "category": "Productivity",
     "shortDescription": "Local-first translation router",
-    "longDescription": "TranslateRoute routes FluentRead translation requests directly to cloud providers from the desktop, while sharing quota and configuration through the ARM control plane."
+    "longDescription": "TranslateRoute routes FluentRead translation requests directly to cloud providers from the desktop, while sharing quota and configuration through the ARM control plane.",
+    "externalBin": [
+      "binaries/translateroute-dlx"
+    ],
+    "resources": [
+      "../third_party/DLX-LICENSE.txt"
+    ]
   },
   "plugins": {
     "updater": {
@@ -59,4 +65,3 @@
     }
   }
 }
-

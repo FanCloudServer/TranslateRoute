@@ -37,6 +37,7 @@ export default function DeepLxTab({ notify }: DeepLxTabProps) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [togglingDlx, setTogglingDlx] = useState(false);
   const [sourceText, setSourceText] = useState("Hello, world!");
   const [sourceLang, setSourceLang] = useState("auto");
   const [targetLang, setTargetLang] = useState("ZH");
@@ -107,6 +108,19 @@ export default function DeepLxTab({ notify }: DeepLxTabProps) {
     }
   };
 
+  const toggleBuiltinDlx = async () => {
+    setTogglingDlx(true);
+    try {
+      await api.setBuiltinDlx(!view?.builtin_dlx.enabled);
+      await refresh(true);
+      notify("内置 DLX 设置已保存");
+    } catch (err) {
+      notify("内置 DLX 设置失败：" + errorText(err));
+    } finally {
+      setTogglingDlx(false);
+    }
+  };
+  const builtin = view?.builtin_dlx;
   const config = view?.config;
   const enabledNodes = config?.nodes.filter((node) => node.enabled).length ?? 0;
   const availableNodes = config?.nodes.filter((node) =>
@@ -161,8 +175,26 @@ export default function DeepLxTab({ notify }: DeepLxTabProps) {
             <ShieldCheck size={14} />
             {view?.sync_configured
               ? "已配置云端同步：节点、Token 和调度参数由管理后台统一维护，桌面端自动拉取。"
-              : "尚未配置云端同步：请先在「设置」中填写 ARM 服务地址和同步 Token。"}
+              : "尚未配置云端同步；可独立启用内置 DLX，远程节点仍需配置 ARM 服务。"}
           </div>
+        </div>
+      </section>
+
+      <section className="panel">
+        <div className="panel-head">
+          <span className="panel-title"><Activity size={13} /> 内置 DLX 服务</span>
+          <button type="button" className="btn btn-sm" disabled={togglingDlx || !builtin} onClick={() => void toggleBuiltinDlx()}>
+            {builtin?.enabled ? "停用" : "启用"}
+          </button>
+        </div>
+        <div className="panel-body stack">
+          <div className="inline-actions">
+            <span className={builtin?.state === "running" ? "badge badge-ok" : "badge"}>
+              {builtin?.state === "running" ? "进程运行中" : builtin?.state === "starting" ? "启动中" : builtin?.state === "retrying" ? "启动失败，等待重试" : "已停止"}
+            </span>
+            <span className="muted">版本：{builtin?.version.slice(0, 8) ?? "—"}</span>
+          </div>
+          <p className="muted">仅本机保存启用状态；就绪后自动加入节点池，无需云端配置。使用上游在线翻译，不是离线模型。单次最多 1500 UTF-16 单元；不兼容请求跳过此节点。进程运行不代表上游可用，请使用下方翻译测试。</p>
         </div>
       </section>
 
@@ -176,7 +208,7 @@ export default function DeepLxTab({ notify }: DeepLxTabProps) {
             <div className="empty-state">
               <CircleAlert size={18} />
               <strong>尚未配置 DeepLX 节点</strong>
-              <span>请到服务器管理后台的「翻译代理」页面添加节点并启用服务，然后点击「从云端同步」。</span>
+              <span>启用内置 DLX，或在服务器管理后台添加远程节点后同步。</span>
             </div>
           ) : (
             <div className="table-wrap">
@@ -255,7 +287,7 @@ export default function DeepLxTab({ notify }: DeepLxTabProps) {
 
       <div className="deeplx-footer-note">
         <CheckCircle2 size={13} />
-        节点配置和 Token 由云端管理后台维护；此处展示本机同步结果与实际运行统计。
+        远程节点配置由云端管理；内置 DLX 由本机管理，此处展示实际运行统计。
       </div>
     </div>
   );
