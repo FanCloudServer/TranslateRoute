@@ -2,8 +2,11 @@ name: release
 
 on:
   push:
+    branches: [main]
     tags:
       - "v*"
+    paths:
+      - "src-tauri/tauri.conf.json"
   workflow_dispatch:
 
 permissions:
@@ -13,8 +16,52 @@ jobs:
   test:
     name: test
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      publish: ${{ steps.version.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Resolve release version and check existing release
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, urllib.request, urllib.error
+          from pathlib import Path
+          version = json.loads(Path("src-tauri/tauri.conf.json").read_text())["version"]
+          assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version), version
+          assert json.loads(Path("package.json").read_text())["version"] == version
+          tag = "v" + version
+          if os.environ["REF_TYPE"] == "tag":
+              assert os.environ["REF_NAME"] == tag, "Tag and application version do not match"
+          else:
+              assert os.environ["REF_NAME"] == "main", "Release must be built from main or a version tag"
+          repo = os.environ["REPO"]
+          headers = {"Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                     "Accept": "application/vnd.github+json", "User-Agent": "TranslateRoute-Release"}
+          def get(path):
+              try:
+                  with urllib.request.urlopen(urllib.request.Request("https://api.github.com" + path, headers=headers), timeout=30) as resp:
+                      return json.load(resp)
+              except urllib.error.HTTPError as error:
+                  if error.code == 404:
+                      return None
+                  raise
+          rel = get(f"/repos/{repo}/releases/tags/{tag}")
+          publish = not (rel and not rel.get("draft"))
+          if publish:
+              tagged = get(f"/repos/{repo}/commits/{tag}")
+              if tagged:
+                  assert tagged["sha"] == os.environ["HEAD_SHA"], "Existing tag points to a different commit"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"tag={tag}\npublish={str(publish).lower()}\n")
+          PY
 
       - uses: actions/setup-node@v4
         with:
@@ -47,6 +94,7 @@ jobs:
   release:
     name: release (${{ matrix.platform }} ${{ matrix.target }})
     needs: test
+    if: needs.test.outputs.publish == 'true'
     runs-on: ${{ matrix.platform }}
     permissions:
       contents: write
@@ -112,23 +160,24 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: v__VERSION__
+          tagName: ${{ needs.test.outputs.tag }}
+          releaseCommitish: ${{ github.sha }}
           releaseName: "TranslateRoute v__VERSION__"
           releaseBody: |
-            TranslateRoute v0.1.8 — Direct CDN auto-updater & atomic release publishing.
+            TranslateRoute v0.1.9 — Built-in DLX and improved DeepLX failover.
 
-            - Sync DeepLX nodes from the management panel; inspect node health and test translation in the desktop app.
-            - Automatically select nodes by latency and fail over with cooldown after errors.
-            - Respect the complete endpoint URL; support Bearer API keys and {{apiKey}} placeholders in URL paths or query parameters.
-            - Fix IPv6 loopback handling and clarify the separate local API key.
-            - Open Release links in the system default browser and refine macOS select styling.
-            - Use direct GitHub Release download URLs in latest.json and redirect-based update fallback to avoid GitHub API 403 rate limits.
+            - Bundle DLX with the desktop app; no separate Go or Docker installation needed.
+            - Enable and disable the local DLX process from the DeepLX page.
+            - Use local and remote nodes in the same latency-aware routing pool.
+            - Remove translation-node cooldown; fail over immediately, retry eligible failures once, and never block the next request.
+            - Skip incompatible built-in DLX requests and preserve the existing FluentRead endpoint.
+            - Keep signed updater artifacts and atomic publication.
 
             - Windows x64: `.msi` / `.exe`
             - macOS Apple Silicon: `.dmg`
             - macOS Intel: `.dmg`
 
-            Configure the ARM sync address and `EDGE_SYNC_TOKEN` after installing.
+            The built-in DLX node is disabled by default; enable it on the DeepLX page.
           releaseDraft: true
           prerelease: false
           updaterJsonPreferNsis: true
@@ -137,7 +186,7 @@ jobs:
 
   publish:
     name: publish release
-    needs: release
+    needs: [test, release]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -146,7 +195,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          REF_NAME: ${{ github.ref_name }}
+          REF_NAME: ${{ needs.test.outputs.tag }}
         run: |
           python3 - <<'PY'
           import json
@@ -180,11 +229,6 @@ jobs:
               if rel.get("tag_name") == ref_name:
                   target = rel
                   break
-          if target is None and not ref_name.startswith("v"):
-              for rel in releases:
-                  if rel.get("draft"):
-                      target = rel
-                      break
           assert target is not None, f"Could not find release for {ref_name}"
 
           release_id = target["id"]
