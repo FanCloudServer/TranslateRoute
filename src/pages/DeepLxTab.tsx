@@ -151,7 +151,7 @@ export default function DeepLxTab({ notify }: DeepLxTabProps) {
             <div>
               <span className="stat-label">FluentRead DeepLX 地址</span>
               <code>{view?.local_endpoint ?? "本地服务未启动"}</code>
-              <span className="stat-note">填写到 FluentRead 的 DeepLX API 地址，桌面端仅监听 127.0.0.1。</span>
+              <span className="stat-note">填写到 FluentRead 的 DeepLX API 地址，桌面端仅监听 127.0.0.1。若设置中启用了本地 API Key，FluentRead 也需要填写同一密钥。</span>
             </div>
             <button type="button" className="btn btn-sm" onClick={() => void copyEndpoint()} disabled={!view?.local_endpoint}>
               <Copy size={12} /> 复制地址

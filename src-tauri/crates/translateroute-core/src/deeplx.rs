@@ -124,7 +124,9 @@ impl DeepLxConfig {
             {
                 return Err(format!("第 {} 个 DeepLX 节点 URL 格式不受支持", index + 1));
             }
-            let host = parsed.host_str().unwrap_or_default();
+            let host = parsed.host_str().unwrap_or_default()
+                .trim_start_matches('[')
+                .trim_end_matches(']');
             let loopback = host.eq_ignore_ascii_case("localhost")
                 || host.parse::<IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(false);
             if parsed.scheme() == "http" && !loopback {
