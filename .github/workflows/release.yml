@@ -1,0 +1,100 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust core tests
+        run: cargo test --manifest-path src-tauri/crates/translateroute-core/Cargo.toml
+
+      - name: Rust core clippy
+        run: cargo clippy --manifest-path src-tauri/crates/translateroute-core/Cargo.toml --all-targets -- -D warnings
+
+      - run: npm ci
+
+      - name: TypeScript check
+        run: npx tsc -b --pretty false
+
+      - name: Frontend build
+        run: npm run build
+
+  release:
+    name: release (${{ matrix.platform }} ${{ matrix.target }})
+    needs: test
+    runs-on: ${{ matrix.platform }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            args: ""
+            target: ""
+          - platform: macos-latest
+            args: "--target aarch64-apple-darwin"
+            target: aarch64-apple-darwin
+          - platform: macos-latest
+            args: "--target x86_64-apple-darwin"
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust (host target)
+        if: matrix.target == ''
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Rust (cross target)
+        if: matrix.target != ''
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build and publish
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: "TranslateRoute v__VERSION__"
+          releaseBody: |
+            TranslateRoute desktop release.
+
+            - Windows x64: `.msi` / `.exe`
+            - macOS Apple Silicon: `.dmg`
+            - macOS Intel: `.dmg`
+
+            Configure the ARM sync address and `EDGE_SYNC_TOKEN` after installing.
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}
+

@@ -1,0 +1,10 @@
+**/target/
+**/*.db
+**/*.db-wal
+**/*.db-shm
+.DS_Store
+node_modules/
+dist/
+*.tsbuildinfo
+.vite/
+src-tauri/gen/

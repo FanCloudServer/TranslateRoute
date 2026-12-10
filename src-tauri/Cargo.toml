@@ -1,0 +1,29 @@
+[package]
+name = "translateroute"
+version = "0.1.0"
+edition = "2021"
+description = "TranslateRoute desktop translation router"
+license = "MIT"
+publish = false
+
+[workspace]
+members = ["crates/translateroute-core"]
+resolver = "2"
+
+[lib]
+name = "translateroute_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+translateroute-core = { path = "crates/translateroute-core" }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing = "0.1"
+
