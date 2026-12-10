@@ -24,9 +24,7 @@ function formatDate(value: string | null): string {
 }
 
 function NodeState({ node }: { node: DeepLxPanelView["config"]["nodes"][number] }) {
-  const cooling = Boolean(node.cooldown_until && new Date(node.cooldown_until).getTime() > Date.now());
   if (!node.enabled) return <span className="badge">已禁用</span>;
-  if (cooling) return <span className="badge badge-warn">冷却中</span>;
   if (node.last_error && node.consecutive_failures > 0) return <span className="badge badge-warn">最近失败</span>;
   if (node.success_count > 0) return <span className="badge badge-ok">正常</span>;
   return <span className="badge badge-accent">待测速</span>;
@@ -123,9 +121,7 @@ export default function DeepLxTab({ notify }: DeepLxTabProps) {
   const builtin = view?.builtin_dlx;
   const config = view?.config;
   const enabledNodes = config?.nodes.filter((node) => node.enabled).length ?? 0;
-  const availableNodes = config?.nodes.filter((node) =>
-    node.enabled && !(node.cooldown_until && new Date(node.cooldown_until).getTime() > Date.now()),
-  ).length ?? 0;
+  const availableNodes = enabledNodes;
 
   if (loading && !view) {
     return <div className="stack"><div className="panel"><div className="panel-body muted">正在读取 DeepLX 状态…</div></div></div>;
@@ -158,8 +154,8 @@ export default function DeepLxTab({ notify }: DeepLxTabProps) {
         <div className="panel-body">
           <div className="grid-3 deeplx-metrics">
             <div><span className="stat-label">已启用节点</span><strong className="stat-value">{enabledNodes}</strong><span className="stat-note">配置版本 {config?.revision ?? 0}</span></div>
-            <div><span className="stat-label">当前可尝试</span><strong className="stat-value">{availableNodes}</strong><span className="stat-note">冷却结束后自动恢复</span></div>
-            <div><span className="stat-label">最大失败切换</span><strong className="stat-value">{config?.max_attempts ?? 0}</strong><span className="stat-note">每次请求最多尝试的节点数</span></div>
+            <div><span className="stat-label">参与调度节点</span><strong className="stat-value">{availableNodes}</strong><span className="stat-note">失败节点下次请求仍会重新尝试</span></div>
+            <div><span className="stat-label">失败自动重试</span><strong className="stat-value">1 次</strong><span className="stat-note">节点池尝试失败后，再重试可恢复的节点</span></div>
           </div>
           <div className="deeplx-endpoint">
             <div>
@@ -201,7 +197,7 @@ export default function DeepLxTab({ notify }: DeepLxTabProps) {
       <section className="panel">
         <div className="panel-head">
           <span className="panel-title"><Zap size={13} /> 节点调度状态</span>
-          <span className="muted">优先选择平均延迟最低的节点，失败后冷却并切换</span>
+          <span className="muted">优先选择平均延迟较低的节点，失败后立即切换；全部失败时自动重试一次</span>
         </div>
         <div className="panel-body">
           {!config?.nodes.length ? (
@@ -223,7 +219,7 @@ export default function DeepLxTab({ notify }: DeepLxTabProps) {
                       <td className="num">{node.success_count} / {node.failure_count}</td>
                       <td>{node.token_configured ? <span className="badge badge-ok">已配置</span> : <span className="muted">无</span>}</td>
                       <td className="muted">{formatDate(node.last_success_at)}</td>
-                      <td className="muted">{node.cooldown_until ? "冷却至 " + formatDate(node.cooldown_until) : (node.last_error || "—")}</td>
+                      <td className="muted">{node.last_error || "—"}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -232,7 +228,7 @@ export default function DeepLxTab({ notify }: DeepLxTabProps) {
           )}
           <div className="deeplx-policy">
             <span>超时：{config?.timeout_ms ?? 0} ms</span>
-            <span>失败冷却：{config?.cooldown_secs ?? 0} 秒</span>
+            <span>自动重试：1 次</span>
             <span>节点总数：{config?.nodes.length ?? 0}</span>
           </div>
         </div>
