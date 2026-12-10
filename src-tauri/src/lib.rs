@@ -11,7 +11,7 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_updater::UpdaterExt;
 use translateroute_core::{
     EventLog, LocalConfig, ProxyRuntime, RoutingMode, RuntimeStatus, SyncOutcome,
-    TranslationResult, TrayIconMode, UsageSummary,
+    DeepLxStatusView, DeepLxTranslation, TranslationResult, TrayIconMode, UsageSummary,
 };
 
 const MAIN_TRAY_ID: &str = "main-tray";
@@ -33,6 +33,13 @@ const MAX_CUSTOM_TRAY_ICON_BYTES: u64 = 2 * 1024 * 1024;
 struct AppRuntime {
     runtime: Arc<ProxyRuntime>,
     quitting: AtomicBool,
+}
+
+#[derive(Debug, Serialize)]
+struct DeepLxPanelView {
+    config: DeepLxStatusView,
+    local_endpoint: String,
+    sync_configured: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -533,6 +540,30 @@ async fn save_settings(
     Ok(status)
 }
 
+
+#[tauri::command]
+async fn get_deeplx_status(state: State<'_, AppRuntime>) -> DeepLxPanelView {
+    let status = state.runtime.status();
+    DeepLxPanelView {
+        config: state.runtime.deeplx_status(),
+        local_endpoint: format!("http://127.0.0.1:{}/translate", status.port),
+        sync_configured: status.sync_configured,
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn test_deeplx(
+    state: State<'_, AppRuntime>,
+    text: String,
+    source_lang: String,
+    target_lang: String,
+) -> Result<DeepLxTranslation, String> {
+    state.runtime
+        .test_deeplx(&text, &source_lang, &target_lang)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 #[tauri::command(rename_all = "snake_case")]
 async fn trigger_sync(state: State<'_, AppRuntime>) -> Result<SyncOutcome, String> {
     state
@@ -919,6 +950,8 @@ pub fn run() {
             trigger_sync,
             clear_cache,
             get_logs,
+            get_deeplx_status,
+            test_deeplx,
             quick_translate,
             check_update,
             install_update

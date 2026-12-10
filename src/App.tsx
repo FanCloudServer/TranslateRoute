@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowUpCircle,
   LayoutDashboard,
+  Languages,
   ListTree,
   RefreshCw,
   Settings2,
@@ -17,11 +18,13 @@ import { errorText } from "./lib/utils";
 import OverviewTab from "./pages/OverviewTab";
 import SettingsTab from "./pages/SettingsTab";
 import LogsTab from "./pages/LogsTab";
+import DeepLxTab from "./pages/DeepLxTab";
 
-type Tab = "overview" | "settings" | "logs";
+type Tab = "overview" | "deeplx" | "settings" | "logs";
 
 const TABS: { id: Tab; label: string; icon: typeof LayoutDashboard }[] = [
   { id: "overview", label: "总览", icon: LayoutDashboard },
+  { id: "deeplx", label: "DeepLX", icon: Languages },
   { id: "settings", label: "设置", icon: Settings2 },
   { id: "logs", label: "日志", icon: ListTree },
 ];
@@ -293,6 +296,7 @@ export default function App() {
             notify={notify}
           />
         )}
+        {tab === "deeplx" && <DeepLxTab notify={notify} />}
         {tab === "settings" && (
           <SettingsTab
             notify={notify}

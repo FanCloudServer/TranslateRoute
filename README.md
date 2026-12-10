@@ -89,6 +89,20 @@ cargo clippy --manifest-path src-tauri/crates/translateroute-core/Cargo.toml --a
 自定义 PNG·ICO，≤ 2 MB，保存后立即生效）。隐藏托盘图标后，Windows / Linux 下关闭窗口会
 直接停止本地服务并退出（macOS 仍可驻留，从程序坞重新打开）。
 
+
+## DeepLX 多节点聚合
+
+在服务器统一管理后台的「翻译代理」页面维护 DeepLX 节点池。TranslateRoute 通过 ARM bootstrap 自动获取配置，并在本机提供与 DeepLX 兼容的接口：
+
+- **FluentRead DeepLX URL**：`http://127.0.0.1:19009/translate`（端口可在设置中修改）
+- 兼容别名：`/deeplx/translate`
+- 请求体采用 DeepLX 格式：`text`、`source_lang`、`target_lang`，其他字段会透传到上游节点。
+- 节点按实测 EWMA 延迟择优；未测速节点按云端列表顺序探测。节点失败后进入可配置冷却期，当前请求自动切换下一个节点。
+- 每个节点可配置独立 Bearer Token；本机接口使用与其他本地接口相同的可选 Bearer API Key。
+- 「DeepLX」标签页显示同步版本、节点延迟/成功率/冷却状态，并提供一次真实上游翻译测试。
+
+节点密钥由服务器管理后台维护，并随受保护的 bootstrap 下发；桌面端本地 SQLite 保存最近一次同步的节点池快照（数据库文件权限为 `0600`），用于断网启动。节点统计仅保存在当前进程内，应用重启后重新测量。
+
 ## 配置与数据位置
 
 数据目录由 Tauri `app_data_dir()` 决定，常见位置：
@@ -97,7 +111,7 @@ cargo clippy --manifest-path src-tauri/crates/translateroute-core/Cargo.toml --a
 - macOS：`~/Library/Application Support/xyz.fancloud.translateroute/`
 - Linux：`~/.local/share/xyz.fancloud.translateroute/`
 
-目录内包含 `config.json`（Unix 下 `0600`）、`translateroute.db`（SQLite WAL，翻译缓存 + 待上报队列 + 事件日志）。桌面端不会保存云厂商凭据到磁盘。
+目录内包含 `config.json`（Unix 下 `0600`）、`translateroute.db`（SQLite WAL，翻译缓存 + 待上报队列 + 事件日志 + DeepLX 同步快照）。云厂商翻译渠道凭据只驻留内存；DeepLX 节点 Token 为支持离线启动，会随受保护的同步快照保存在权限为 `0600` 的本地数据库中。
 
 ## 发布
 

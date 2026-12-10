@@ -6,7 +6,9 @@ use serde_json::{json, Value};
 use translateroute_core::db::{month_key, Db};
 use translateroute_core::providers::testing::MockTransport;
 use translateroute_core::providers::{HttpRequest, HttpResponse, ProviderSnapshot, Transport};
-use translateroute_core::{start_server, AppState, LocalConfig, ServerHandle};
+use translateroute_core::{
+    start_server, AppState, DeepLxConfig, DeepLxNode, LocalConfig, ServerHandle,
+};
 
 fn provider(id: &str, priority: i64, credentials: Value) -> ProviderSnapshot {
     serde_json::from_value(json!({
@@ -376,3 +378,91 @@ async fn server_binds_loopback_only() {
     assert_eq!(handle.local_addr().ip().to_string(), "127.0.0.1");
     handle.stop().await;
 }
+
+#[tokio::test]
+async fn deeplx_compatible_translate_route_uses_local_auth_and_returns_upstream_payload() {
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use tokio::net::TcpListener;
+    use axum::{Json, Router};
+
+    let app = Router::new().route(
+        "/translate",
+        post(|| async {
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "code": 200,
+                    "id": 12345,
+                    "data": "Hello from DeepLX",
+                    "source_lang": "ZH",
+                    "target_lang": "EN"
+                })),
+            )
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let transport = Arc::new(MockTransport::new(|_: HttpRequest| async {
+        Ok(azure_ok("unused"))
+    }));
+    let state = state_with(Some("k-local-123"), transport, "auto");
+    state.shared.deeplx.apply_config(DeepLxConfig {
+        enabled: true,
+        nodes: vec![DeepLxNode {
+            id: "local-node".to_string(),
+            name: "Local test".to_string(),
+            url: format!("http://{upstream_addr}"),
+            enabled: true,
+            token: String::new(),
+        }],
+        timeout_ms: 2_000,
+        cooldown_secs: 30,
+        max_attempts: 1,
+    }, 1).unwrap();
+
+    let (handle, base) = start(state).await;
+    let http = reqwest::Client::new();
+    let denied = http
+        .post(format!("{base}/translate"))
+        .json(&json!({"text": "你好", "target_lang": "EN"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), 401);
+
+    let response = http
+        .post(format!("{base}/translate"))
+        .bearer_auth("k-local-123")
+        .json(&json!({
+            "text": "你好",
+            "source_lang": "ZH",
+            "target_lang": "EN"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.headers().get("x-translateroute-deeplx-node").unwrap(),
+        "local-node"
+    );
+    let body = response.json::<Value>().await.unwrap();
+    assert_eq!(body["code"], 200);
+    assert_eq!(body["data"], "Hello from DeepLX");
+
+    let alias = http
+        .post(format!("{base}/deeplx/translate"))
+        .bearer_auth("k-local-123")
+        .json(&json!({"text": "你好", "target_lang": "EN"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(alias.status(), 200);
+    handle.stop().await;
+}
+

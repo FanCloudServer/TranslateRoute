@@ -144,6 +144,45 @@ export interface EventLog {
   created_at: string;
 }
 
+
+export interface DeepLxNodeStatus {
+  id: string;
+  name: string;
+  url: string;
+  enabled: boolean;
+  token_configured: boolean;
+  token_masked: string | null;
+  avg_latency_ms: number | null;
+  success_count: number;
+  failure_count: number;
+  consecutive_failures: number;
+  in_flight: number;
+  cooldown_until: string | null;
+  last_success_at: string | null;
+  last_error: string | null;
+}
+
+export interface DeepLxStatusView {
+  enabled: boolean;
+  timeout_ms: number;
+  cooldown_secs: number;
+  max_attempts: number;
+  revision: number;
+  nodes: DeepLxNodeStatus[];
+}
+
+export interface DeepLxPanelView {
+  config: DeepLxStatusView;
+  local_endpoint: string;
+  sync_configured: boolean;
+}
+
+export interface DeepLxTranslation {
+  response: { code?: number; data?: string; [key: string]: unknown };
+  node_id: string;
+  latency_ms: number;
+}
+
 export interface TranslationResult {
   translated_text: string;
   cached: boolean;
@@ -187,6 +226,53 @@ export const isTauriRuntime = runningInTauri;
 
 const now = Date.now();
 const isoAgo = (seconds: number) => new Date(now - seconds * 1000).toISOString();
+
+
+const demoDeepLx: DeepLxPanelView = {
+  config: {
+    enabled: true,
+    timeout_ms: 8000,
+    cooldown_secs: 30,
+    max_attempts: 4,
+    revision: 3,
+    nodes: [
+      {
+        id: "mac-local",
+        name: "Mac 本机",
+        url: "http://127.0.0.1:1188",
+        enabled: true,
+        token_configured: false,
+        token_masked: null,
+        avg_latency_ms: 82,
+        success_count: 28,
+        failure_count: 1,
+        consecutive_failures: 0,
+        in_flight: 0,
+        cooldown_until: null,
+        last_success_at: isoAgo(20),
+        last_error: null,
+      },
+      {
+        id: "cloud-node",
+        name: "Cloud DeepLX",
+        url: "https://deeplx.example.test/translate",
+        enabled: true,
+        token_configured: true,
+        token_masked: "••••1234",
+        avg_latency_ms: 145,
+        success_count: 16,
+        failure_count: 0,
+        consecutive_failures: 0,
+        in_flight: 0,
+        cooldown_until: null,
+        last_success_at: isoAgo(65),
+        last_error: null,
+      },
+    ],
+  },
+  local_endpoint: "http://127.0.0.1:19009/translate",
+  sync_configured: true,
+};
 
 const demoLogs: EventLog[] = [
   {
@@ -521,6 +607,14 @@ async function demoInvoke<T>(command: string, args?: Record<string, unknown>): P
     case "clear_cache":
       demoCache = { entries: 0, total_hits: 0, saved_chars: 0 };
       return 1842 as T;
+    case "get_deeplx_status":
+      return JSON.parse(JSON.stringify(demoDeepLx)) as T;
+    case "test_deeplx":
+      return {
+        response: { code: 200, data: "这是来自 DeepLX 聚合节点的测试翻译。" },
+        node_id: demoDeepLx.config.nodes[0]?.id ?? "demo-node",
+        latency_ms: 82,
+      } as T;
     case "get_logs":
       return demoGetLogs(
         (args as { level?: string | null } | undefined)?.level,
@@ -573,6 +667,13 @@ export const api = {
     invokeCommand<RuntimeStatus>("save_settings", { config }),
   triggerSync: () => invokeCommand<SyncOutcome>("trigger_sync"),
   clearCache: () => invokeCommand<number>("clear_cache"),
+  getDeepLxStatus: () => invokeCommand<DeepLxPanelView>("get_deeplx_status"),
+  testDeepLx: (text: string, sourceLang = "auto", targetLang = "ZH") =>
+    invokeCommand<DeepLxTranslation>("test_deeplx", {
+      text,
+      source_lang: sourceLang,
+      target_lang: targetLang,
+    }),
   getLogs: (level: LogLevel = "ALL", limit = 200) =>
     invokeCommand<EventLog[]>("get_logs", {
       level: level === "ALL" ? null : level,

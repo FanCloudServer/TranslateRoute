@@ -12,6 +12,7 @@ use tokio::sync::{oneshot, Mutex as AsyncMutex};
 use url::Url;
 
 use crate::db::Db;
+use crate::deeplx::DeepLxConfig;
 use crate::providers::{ProviderSnapshot, ProviderUsage};
 use crate::RuntimeShared;
 
@@ -105,6 +106,10 @@ pub struct BootstrapResponse {
     pub server_time: Option<String>,
     #[serde(default)]
     pub providers: Vec<ProviderSnapshot>,
+    #[serde(default)]
+    pub deeplx: Option<DeepLxConfig>,
+    #[serde(default)]
+    pub deeplx_revision: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -374,6 +379,14 @@ impl SyncClient {
                 "bootstrap contained no providers".to_string(),
             ));
         }
+        if let Some(config) = bootstrap.deeplx.as_ref() {
+            config.validate().map_err(SyncError::InvalidPayload)?;
+            if bootstrap.deeplx_revision.unwrap_or(0) < 0 {
+                return Err(SyncError::InvalidPayload(
+                    "DeepLX revision must be non-negative".to_string(),
+                ));
+            }
+        }
 
         let config_version = bootstrap.config_version.clone();
         // Local settings (`LocalConfig.cache_enabled` / `cache_ttl_days`) are
@@ -392,6 +405,15 @@ impl SyncClient {
             self.inner
                 .shared
                 .replace_providers(bootstrap.providers.clone());
+            if let Some(deeplx) = bootstrap.deeplx.clone() {
+                let revision = bootstrap.deeplx_revision.unwrap_or(0);
+                let encoded = serde_json::to_string(&deeplx)
+                    .map_err(|_| SyncError::InvalidResponse)?;
+                self.inner.db.deeplx_state_set(&encoded, revision)
+                    .map_err(|error| SyncError::Database(error.to_string()))?;
+                self.inner.shared.deeplx.apply_config(deeplx, revision)
+                    .map_err(SyncError::InvalidPayload)?;
+            }
             self.inner.shared.set_config_version(config_version.clone());
             *self.inner.etag.write().expect("sync etag") = etag;
         }

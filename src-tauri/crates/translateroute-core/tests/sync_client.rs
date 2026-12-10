@@ -165,7 +165,21 @@ async fn bootstrap(State(state): State<Arc<ArmState>>, headers: HeaderMap) -> Re
                 }
             }
         ],
-        "cache_settings": {"cache_enabled": true, "cache_ttl_days": 21}
+        "cache_settings": {"cache_enabled": true, "cache_ttl_days": 21},
+        "deeplx": {
+            "enabled": true,
+            "timeout_ms": 8000,
+            "cooldown_secs": 30,
+            "max_attempts": 2,
+            "nodes": [{
+                "id": "edge-node-a",
+                "name": "Edge DeepLX",
+                "url": "https://deeplx.example.test/translate",
+                "enabled": true,
+                "token": "cloud-deeplx-token-canary"
+            }]
+        },
+        "deeplx_revision": 7
     });
     (
         StatusCode::OK,
@@ -264,7 +278,7 @@ async fn bootstrap_etag_304_and_baseline_refresh() {
     let arm = ArmState::new(false);
     let base = start_arm(arm.clone()).await;
     let shared = shared();
-    let (client, _db) = client(shared.clone());
+    let (client, db) = client(shared.clone());
     client.update_endpoint(&base, TOKEN, "desktop-test1234");
 
     let first = client.bootstrap().await.unwrap();
@@ -278,6 +292,16 @@ async fn bootstrap_etag_304_and_baseline_refresh() {
     assert_eq!(shared.cache_policy().ttl_days, 14);
     assert!(!shared.cache_policy().enabled);
     assert_eq!(shared.config_version().as_deref(), Some("sha256-abc"));
+    let deeplx = shared.deeplx.status();
+    assert!(deeplx.enabled);
+    assert_eq!(deeplx.revision, 7);
+    assert_eq!(deeplx.nodes.len(), 1);
+    assert_eq!(deeplx.nodes[0].id, "edge-node-a");
+    assert!(deeplx.nodes[0].token_configured);
+    assert!(!format!("{:?}", shared.deeplx).contains("cloud-deeplx-token-canary"));
+    let persisted = db.deeplx_state_get().unwrap().unwrap();
+    assert_eq!(persisted.1, 7);
+    assert!(persisted.0.contains("cloud-deeplx-token-canary"));
 
     let second = client.bootstrap().await.unwrap();
     assert!(second.not_modified);

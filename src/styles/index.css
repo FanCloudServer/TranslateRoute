@@ -1149,3 +1149,125 @@ select:focus-visible,
     transition-duration: 0.01ms !important;
   }
 }
+
+
+/* DeepLX aggregation status and live test panel. */
+.deeplx-tab .deeplx-metrics > div {
+  min-width: 0;
+  padding: 3px 0;
+}
+.deeplx-endpoint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  background: var(--panel-alt);
+}
+.deeplx-endpoint > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.deeplx-endpoint code {
+  overflow-wrap: anywhere;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.deeplx-sync-note,
+.deeplx-footer-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  color: var(--ink-soft);
+  font-size: 10.5px;
+}
+.deeplx-sync-note {
+  margin-top: 10px;
+  padding: 8px 9px;
+  background: var(--panel-alt);
+  border-left: 2px solid var(--accent);
+}
+.deeplx-sync-note svg,
+.deeplx-footer-note svg {
+  flex: 0 0 auto;
+  color: var(--ok);
+}
+.deeplx-table {
+  min-width: 760px;
+}
+.deeplx-table .provider-name {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.deeplx-table .provider-name .stat-note {
+  max-width: 260px;
+  overflow-wrap: anywhere;
+}
+.deeplx-policy {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-top: 10px;
+  color: var(--ink-muted);
+  font-size: 10px;
+}
+.deeplx-test-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.deeplx-test-input {
+  width: 100%;
+  min-height: 70px;
+  resize: vertical;
+  padding: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 2px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+}
+.deeplx-result {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  background: var(--panel-alt);
+}
+.deeplx-result p {
+  margin: 5px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.deeplx-footer-note {
+  padding: 2px 1px;
+}
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 110px;
+  color: var(--ink-muted);
+  text-align: center;
+  font-size: 11px;
+}
+.empty-state strong {
+  color: var(--ink-soft);
+}
+.empty-state span {
+  max-width: 480px;
+}
+@media (max-width: 680px) {
+  .deeplx-endpoint {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .deeplx-test-controls {
+    grid-template-columns: 1fr;
+  }
+}

@@ -6,6 +6,7 @@
 
 pub mod config;
 pub mod db;
+pub mod deeplx;
 pub mod lang;
 pub mod orchestrator;
 pub mod parser;
@@ -26,6 +27,7 @@ use tokio::task::JoinHandle;
 
 pub use config::{ConfigError, ConfigStore, LocalConfig, RoutingMode, TrayIconMode};
 pub use db::{CacheStats, Db, DbError, EventLog};
+pub use deeplx::{DeepLxConfig, DeepLxError, DeepLxManager, DeepLxNode, DeepLxNodeStatus, DeepLxStatusView, DeepLxTranslation};
 pub use orchestrator::{
     Attempt, Orchestrator, OrchestratorOptions, QuotaSnapshot, TranslationError, TranslationResult,
 };
@@ -82,6 +84,7 @@ pub struct RuntimeShared {
     cache: RwLock<CachePolicy>,
     config_version: RwLock<Option<String>>,
     sync_status: RwLock<SyncStatus>,
+    pub deeplx: DeepLxManager,
     /// Serializes billing admission (`Orchestrator`) with usage baseline /
     /// pending-row updates (`SyncClient`).
     accounting: Mutex<()>,
@@ -98,6 +101,7 @@ impl std::fmt::Debug for RuntimeShared {
             .field("cache", &self.cache_policy())
             .field("config_version", &self.config_version())
             .field("sync_status", &self.sync_status())
+            .field("deeplx", &self.deeplx.status())
             .field(
                 "unpersisted_debt_entries",
                 &self.unpersisted_debt_entry_count(),
@@ -113,6 +117,7 @@ impl RuntimeShared {
             cache: RwLock::new(cache),
             config_version: RwLock::new(None),
             sync_status: RwLock::new(SyncStatus::default()),
+            deeplx: DeepLxManager::new(),
             accounting: Mutex::new(()),
             unpersisted_debt: RwLock::new(HashMap::new()),
         }
@@ -313,6 +318,18 @@ impl AppState {
             ttl_days: config.cache_ttl_days,
         };
         let shared = Arc::new(RuntimeShared::new(cache));
+        if let Ok(Some((config_json, revision))) = db.deeplx_state_get() {
+            match serde_json::from_str::<DeepLxConfig>(&config_json) {
+                Ok(config) => {
+                    if let Err(error) = shared.deeplx.apply_config(config, revision) {
+                        tracing::warn!(%error, "ignored invalid locally cached DeepLX config");
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "ignored malformed locally cached DeepLX config");
+                }
+            }
+        }
         let sync = SyncClient::new(db.clone(), shared.clone());
         sync.update_endpoint(
             &config.arm_base_url,
@@ -626,6 +643,19 @@ impl ProxyRuntime {
             return self.restart().await;
         }
         Ok(self.status())
+    }
+
+    pub fn deeplx_status(&self) -> DeepLxStatusView {
+        self.state.shared.deeplx.status()
+    }
+
+    pub async fn test_deeplx(
+        &self,
+        text: &str,
+        source_lang: &str,
+        target_lang: &str,
+    ) -> Result<DeepLxTranslation, DeepLxError> {
+        self.state.shared.deeplx.translate_text(text, source_lang, target_lang).await
     }
 
     pub async fn translate_quick(

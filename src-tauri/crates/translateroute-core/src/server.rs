@@ -80,6 +80,8 @@ fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/healthz", get(healthz).options(options))
         .route("/v1/models", get(models).options(options))
+        .route("/translate", post(deeplx_translate).options(options))
+        .route("/deeplx/translate", post(deeplx_translate).options(options))
         .route(
             "/v1/chat/completions",
             post(chat_completions).options(options),
@@ -357,6 +359,79 @@ fn sse_response(model: &str, content: &str) -> Response {
 
 fn json_completion_response(model: &str, content: &str, origin_text: &str) -> Response {
     Json(completion_json(model, content, origin_text)).into_response()
+}
+
+
+fn deeplx_error_response(status: StatusCode, code: &str, message: &str) -> Response {
+    (
+        status,
+        Json(json!({
+            "code": status.as_u16(),
+            "message": message,
+            "error_code": code,
+            "data": null,
+        })),
+    ).into_response()
+}
+
+async fn deeplx_translate(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Response {
+    if let Err(response) = authorize(&state, &headers) {
+        return response;
+    }
+    let Json(payload) = match body {
+        Ok(body) => body,
+        Err(rejection) => {
+            let status = rejection.status();
+            let (code, message) = if status == StatusCode::PAYLOAD_TOO_LARGE {
+                ("request_too_large", "Request body is too large")
+            } else {
+                ("invalid_json", "Request body must be valid JSON")
+            };
+            return deeplx_error_response(status, code, message);
+        }
+    };
+    match state.shared.deeplx.translate(payload).await {
+        Ok(result) => {
+            state.db.log_event_safe(
+                "INFO",
+                None,
+                &format!("DeepLX translated via node {}", result.node_id),
+                Some(&json!({
+                    "node_id": result.node_id.clone(),
+                    "latency_ms": result.latency_ms,
+                })),
+                Utc::now(),
+            );
+            let mut response = Json(result.response).into_response();
+            response.headers_mut().insert(
+                HeaderName::from_static("x-translateroute-deeplx-node"),
+                HeaderValue::try_from(result.node_id.as_str())
+                    .unwrap_or_else(|_| HeaderValue::from_static("unknown")),
+            );
+            response.headers_mut().insert(
+                HeaderName::from_static("x-translateroute-deeplx-latency-ms"),
+                HeaderValue::try_from(result.latency_ms.to_string().as_str())
+                    .unwrap_or_else(|_| HeaderValue::from_static("0")),
+            );
+            response
+        }
+        Err(error) => {
+            let status = StatusCode::from_u16(error.status_code())
+                .unwrap_or(StatusCode::BAD_GATEWAY);
+            state.db.log_event_safe(
+                "WARN",
+                None,
+                &format!("DeepLX request failed ({})", error.code()),
+                Some(&json!({ "code": error.code() })),
+                Utc::now(),
+            );
+            deeplx_error_response(status, error.code(), &error.to_string())
+        }
+    }
 }
 
 async fn chat_completions(

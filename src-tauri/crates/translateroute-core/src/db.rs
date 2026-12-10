@@ -14,7 +14,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 pub const EVENT_LOG_RETENTION: i64 = 1000;
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS translation_cache (
@@ -53,6 +53,12 @@ CREATE INDEX IF NOT EXISTS idx_event_logs_created_at
     ON event_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_event_logs_level
     ON event_logs(level, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS deeplx_state (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    config_json TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 0
+);
 "#;
 
 #[derive(Debug, Error)]
@@ -159,6 +165,34 @@ impl Db {
     /// Test/maintenance escape hatch. Callers must not interpolate user input.
     pub fn execute_batch(&self, sql: &str) -> Result<(), DbError> {
         self.lock()?.execute_batch(sql)?;
+        Ok(())
+    }
+
+
+    /// Read the last cloud-synchronized DeepLX pool configuration.
+    pub fn deeplx_state_get(&self) -> Result<Option<(String, i64)>, DbError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT config_json, revision FROM deeplx_state WHERE singleton = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    /// Persist a validated DeepLX pool snapshot and its cloud revision.
+    pub fn deeplx_state_set(&self, config_json: &str, revision: i64) -> Result<(), DbError> {
+        if revision < 0 {
+            return Err(DbError::Invalid("DeepLX revision must be non-negative".to_string()));
+        }
+        self.lock()?.execute(
+            "INSERT INTO deeplx_state (singleton, config_json, revision) VALUES (1, ?1, ?2)
+             ON CONFLICT(singleton) DO UPDATE SET
+                 config_json = excluded.config_json,
+                 revision = excluded.revision",
+            params![config_json, revision],
+        )?;
         Ok(())
     }
 
