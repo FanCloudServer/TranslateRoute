@@ -645,6 +645,13 @@ async function demoInvoke<T>(command: string, args?: Record<string, unknown>): P
       } as T;
     case "install_update":
       throw new Error("浏览器演示模式无法安装更新，请在桌面应用中操作");
+    case "open_external_url": {
+      const url = typeof args?.url === "string" ? args.url : RELEASE_PAGE_URL;
+      if (typeof window !== "undefined") {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+      return undefined as T;
+    }
     default:
       throw new Error(`演示模式不支持命令：${command}`);
   }
@@ -687,6 +694,8 @@ export const api = {
     }),
   checkUpdate: () => invokeCommand<UpdateCheckResult>("check_update"),
   installUpdate: () => invokeCommand<void>("install_update"),
+  openExternalUrl: (url: string) =>
+    invokeCommand<void>("open_external_url", { url }),
 };
 
 /**

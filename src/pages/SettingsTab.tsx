@@ -436,6 +436,14 @@ export default function SettingsTab({
     }
   };
 
+  const openReleasePage = async (url: string) => {
+    try {
+      await api.openExternalUrl(url);
+    } catch (err) {
+      setUpdateError(errorText(err));
+    }
+  };
+
   const currentVersion = updateInfo?.current_version ?? "—";
   const updateStatus = checkingUpdate
     ? { label: "检查中…", className: "badge-accent" }
@@ -898,6 +906,19 @@ export default function SettingsTab({
             </div>
           )}
 
+          {updateError && !updateInfo?.available && (
+            <div className="update-actions">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void openReleasePage(updateInfo?.release_url || RELEASE_PAGE_URL)}
+              >
+                <ExternalLink size={11} aria-hidden="true" />
+                打开 Release 页面
+              </button>
+            </div>
+          )}
+
           {updateInfo?.available && (
             <>
               {updateInfo.fallback_reason && (
@@ -947,15 +968,14 @@ export default function SettingsTab({
                     {installingUpdate ? "正在更新…" : "立即更新并重启"}
                   </button>
                 )}
-                <a
+                <button
+                  type="button"
                   className="btn"
-                  href={updateInfo.release_url || RELEASE_PAGE_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                  onClick={() => void openReleasePage(updateInfo.release_url || RELEASE_PAGE_URL)}
                 >
                   <ExternalLink size={11} aria-hidden="true" />
                   打开 Release 页面
-                </a>
+                </button>
               </div>
             </>
           )}

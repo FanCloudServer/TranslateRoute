@@ -753,6 +753,49 @@ async fn check_update_via_github(current_version: &str) -> Result<UpdateCheckRes
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn open_external_url(url: String) -> Result<(), String> {
+    let validated = validate_external_url(&url)?;
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut cmd = std::process::Command::new("open");
+        cmd.arg(&validated);
+        cmd
+    };
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut cmd = std::process::Command::new("rundll32");
+        cmd.args(["url.dll,FileProtocolHandler", &validated]);
+        cmd
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = {
+        let mut cmd = std::process::Command::new("xdg-open");
+        cmd.arg(&validated);
+        cmd
+    };
+
+    command
+        .spawn()
+        .map_err(|error| format!("无法打开系统浏览器：{error}"))?;
+    Ok(())
+}
+
+fn validate_external_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return Err("无效的外部链接".to_string());
+    }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| "无效的外部链接".to_string())?;
+    if parsed.scheme() != "https" && parsed.scheme() != "http" {
+        return Err("仅支持打开 http/https 链接".to_string());
+    }
+    if parsed.host_str().is_none() {
+        return Err("无效的外部链接".to_string());
+    }
+    Ok(parsed.into())
+}
+
+#[tauri::command(rename_all = "snake_case")]
 async fn check_update(app: AppHandle) -> Result<UpdateCheckResult, String> {
     let current_version = app.package_info().version.to_string();
 
@@ -954,7 +997,8 @@ pub fn run() {
             test_deeplx,
             quick_translate,
             check_update,
-            install_update
+            install_update,
+            open_external_url
         ])
         .build(tauri::generate_context!())
         .expect("error while building TranslateRoute")
