@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
+  ArrowUpCircle,
   LayoutDashboard,
   ListTree,
   RefreshCw,
   Settings2,
 } from "lucide-react";
-import { api, isTauriRuntime, type Overview } from "./api/tauri";
+import {
+  api,
+  isTauriRuntime,
+  type Overview,
+  type UpdateCheckResult,
+} from "./api/tauri";
 import { errorText } from "./lib/utils";
 import OverviewTab from "./pages/OverviewTab";
 import SettingsTab from "./pages/SettingsTab";
@@ -26,6 +32,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
 
   const notify = useCallback((message: string) => {
@@ -53,6 +60,31 @@ export default function App() {
     }, 15000);
     return () => window.clearInterval(timer);
   }, [refresh]);
+
+  // Silent background update check shortly after launch; failures are ignored
+  // so an offline start never surfaces an error banner.
+  useEffect(() => {
+    if (!isTauriRuntime) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const next = await api.checkUpdate();
+          if (!cancelled) {
+            setUpdateInfo(next);
+          }
+        } catch {
+          // Intentionally silent.
+        }
+      })();
+    }, 2500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
 
   const quickSync = useCallback(async () => {
     if (syncing) {
@@ -178,6 +210,18 @@ export default function App() {
 
         <div className="header-spacer" />
 
+        {updateInfo?.available && (
+          <button
+            type="button"
+            className="update-badge"
+            onClick={() => setTab("settings")}
+            title={`发现新版本 v${updateInfo.latest_version ?? ""}，前往设置查看`}
+          >
+            <ArrowUpCircle size={11} aria-hidden="true" />
+            新版本 v{updateInfo.latest_version}
+          </button>
+        )}
+
         <span className="endpoint-badge">
           <Activity size={11} aria-hidden="true" />
           127.0.0.1:{port}/v1
@@ -250,7 +294,12 @@ export default function App() {
           />
         )}
         {tab === "settings" && (
-          <SettingsTab notify={notify} onSaved={refresh} />
+          <SettingsTab
+            notify={notify}
+            onSaved={refresh}
+            updateInfo={updateInfo}
+            onUpdateInfoChange={setUpdateInfo}
+          />
         )}
         {tab === "logs" && <LogsTab notify={notify} />}
       </main>

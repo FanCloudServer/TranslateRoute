@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  ArrowUpCircle,
   Database,
+  Download,
   Eye,
   EyeOff,
+  ExternalLink,
   FileImage,
   Globe2,
   Monitor,
   Power,
+  RefreshCw,
   Save,
   Server,
   ShieldCheck,
@@ -14,16 +18,22 @@ import {
 } from "lucide-react";
 import {
   api,
+  onUpdateProgress,
+  RELEASE_PAGE_URL,
   type SecretAction,
   type Settings,
   type SettingsUpdate,
   type TrayIconMode,
+  type UpdateCheckResult,
+  type UpdateProgressEvent,
 } from "../api/tauri";
 import { errorText } from "../lib/utils";
 
 interface SettingsTabProps {
   notify: (message: string) => void;
   onSaved: () => Promise<void>;
+  updateInfo: UpdateCheckResult | null;
+  onUpdateInfoChange: (info: UpdateCheckResult | null) => void;
 }
 
 const TRAY_MODES: {
@@ -191,7 +201,12 @@ function TrayPreview({ mode }: { mode: TrayIconMode }) {
   );
 }
 
-export default function SettingsTab({ notify, onSaved }: SettingsTabProps) {
+export default function SettingsTab({
+  notify,
+  onSaved,
+  updateInfo,
+  onUpdateInfoChange,
+}: SettingsTabProps) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [draft, setDraft] = useState<Settings | null>(null);
   const [loading, setLoading] = useState(true);
@@ -204,6 +219,11 @@ export default function SettingsTab({ notify, onSaved }: SettingsTabProps) {
   const [keyAction, setKeyAction] = useState<SecretAction>("keep");
   const [keyValue, setKeyValue] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] =
+    useState<UpdateProgressEvent | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -226,6 +246,26 @@ export default function SettingsTab({ notify, onSaved }: SettingsTabProps) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void onUpdateProgress((event) => {
+      if (!disposed) {
+        setUpdateProgress(event);
+      }
+    }).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
 
   function update<K extends keyof Settings>(key: K, value: Settings[K]) {
     setDraft((prev) => (prev ? { ...prev, [key]: value } : prev));
@@ -353,6 +393,65 @@ export default function SettingsTab({ notify, onSaved }: SettingsTabProps) {
       setClearing(false);
     }
   };
+
+  const checkForUpdates = async () => {
+    if (checkingUpdate || installingUpdate) {
+      return;
+    }
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    try {
+      const next = await api.checkUpdate();
+      onUpdateInfoChange(next);
+      if (!next.available) {
+        notify("当前已是最新版本");
+      }
+    } catch (err) {
+      setUpdateError(errorText(err));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const installUpdate = async () => {
+    if (installingUpdate) {
+      return;
+    }
+    setInstallingUpdate(true);
+    setUpdateError(null);
+    setUpdateProgress({
+      stage: "downloading",
+      downloaded: 0,
+      total: null,
+      percent: 0,
+    });
+    try {
+      // On success the Rust side releases port 19009 and restarts the app,
+      // so this promise normally never resolves with the old process alive.
+      await api.installUpdate();
+    } catch (err) {
+      setInstallingUpdate(false);
+      setUpdateProgress(null);
+      setUpdateError(errorText(err));
+    }
+  };
+
+  const currentVersion = updateInfo?.current_version ?? "—";
+  const updateStatus = checkingUpdate
+    ? { label: "检查中…", className: "badge-accent" }
+    : updateInfo?.available
+      ? {
+          label: `发现新版本 v${updateInfo.latest_version ?? ""}`,
+          className: "badge-warn",
+        }
+      : updateInfo
+        ? { label: "已是最新", className: "badge-ok" }
+        : { label: "未检查", className: "" };
+  const progressPercent = Math.max(
+    0,
+    Math.min(100, updateProgress?.percent ?? 0),
+  );
+  const installing = updateProgress?.stage === "installing";
 
   return (
     <div className="stack">
@@ -757,6 +856,109 @@ export default function SettingsTab({ notify, onSaved }: SettingsTabProps) {
             </div>
           )}
 
+        </div>
+      </section>
+
+      <section className="panel">
+        <div className="panel-head">
+          <span className="panel-title">
+            <ArrowUpCircle size={12} aria-hidden="true" />
+            软件更新
+          </span>
+          <span className={`badge ${updateStatus.className}`}>
+            {updateStatus.label}
+          </span>
+        </div>
+        <div className="panel-body">
+          <div className="update-row">
+            <div className="update-version">
+              <strong>v{currentVersion}</strong>
+              <span className="hint">
+                安装包来自 GitHub Releases，自动更新会校验签名。
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => void checkForUpdates()}
+              disabled={checkingUpdate || installingUpdate}
+            >
+              <RefreshCw
+                size={11}
+                aria-hidden="true"
+                className={checkingUpdate ? "spin" : undefined}
+              />
+              {checkingUpdate ? "检查中…" : "检查更新"}
+            </button>
+          </div>
+
+          {updateError && (
+            <div className="error-banner" style={{ marginTop: 9 }}>
+              {updateError}
+            </div>
+          )}
+
+          {updateInfo?.available && (
+            <>
+              {updateInfo.fallback_reason && (
+                <div className="update-note" style={{ marginTop: 9 }}>
+                  {updateInfo.fallback_reason}
+                </div>
+              )}
+              {updateInfo.notes && (
+                <div className="update-notes" style={{ marginTop: 9 }}>
+                  <div className="update-notes-head">
+                    更新说明
+                    {updateInfo.pub_date && (
+                      <span className="muted">
+                        {" "}
+                        · {updateInfo.pub_date.slice(0, 10)}
+                      </span>
+                    )}
+                  </div>
+                  <pre>{updateInfo.notes}</pre>
+                </div>
+              )}
+
+              {installingUpdate && (
+                <div className="update-progress" style={{ marginTop: 9 }}>
+                  <div className="progress">
+                    <span style={{ width: `${progressPercent}%` }} />
+                  </div>
+                  <span className="update-progress-label">
+                    {installing
+                      ? "正在安装并重启…"
+                      : updateProgress?.percent == null
+                        ? "下载中…"
+                        : `下载中 ${progressPercent}%`}
+                  </span>
+                </div>
+              )}
+
+              <div className="update-actions">
+                {updateInfo.can_auto_install && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => void installUpdate()}
+                    disabled={installingUpdate}
+                  >
+                    <Download size={11} aria-hidden="true" />
+                    {installingUpdate ? "正在更新…" : "立即更新并重启"}
+                  </button>
+                )}
+                <a
+                  className="btn"
+                  href={updateInfo.release_url || RELEASE_PAGE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <ExternalLink size={11} aria-hidden="true" />
+                  打开 Release 页面
+                </a>
+              </div>
+            </>
+          )}
         </div>
       </section>
 

@@ -1,25 +1,31 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use tauri_plugin_updater::UpdaterExt;
 use translateroute_core::{
     EventLog, LocalConfig, ProxyRuntime, RoutingMode, RuntimeStatus, SyncOutcome,
     TranslationResult, TrayIconMode, UsageSummary,
 };
 
 const MAIN_TRAY_ID: &str = "main-tray";
+const RELEASE_LATEST_URL: &str = "https://github.com/FanCloudServer/TranslateRoute/releases/latest";
+const GITHUB_LATEST_RELEASE_API: &str =
+    "https://api.github.com/repos/FanCloudServer/TranslateRoute/releases/latest";
+const UPDATE_PROGRESS_EVENT: &str = "update-progress";
 
 /// Monochrome glyph for macOS menu bars / light taskbars.
 const TRAY_ICON_TEMPLATE_BYTES: &[u8] = include_bytes!("../icons/tray-icon.png");
 /// Monochrome glyph tuned for Windows dark taskbars.
 const TRAY_ICON_LIGHT_BYTES: &[u8] = include_bytes!("../icons/tray-icon-light.png");
-/// Full-color application icon for the `app` tray mode.
-const TRAY_ICON_APP_BYTES: &[u8] = include_bytes!("../icons/64x64.png");
+/// Full-bleed color icon for the `app` tray mode (crisp at Windows DPI scales).
+const TRAY_ICON_APP_BYTES: &[u8] = include_bytes!("../icons/tray-icon-app.png");
 
 /// Upper bound for a user-provided tray icon file.
 const MAX_CUSTOM_TRAY_ICON_BYTES: u64 = 2 * 1024 * 1024;
@@ -586,6 +592,256 @@ async fn quick_translate(
         .map_err(|error| format!("{}: {}", error.code, error.message))
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct UpdateCheckResult {
+    current_version: String,
+    available: bool,
+    latest_version: Option<String>,
+    notes: Option<String>,
+    pub_date: Option<String>,
+    can_auto_install: bool,
+    release_url: String,
+    fallback_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct UpdateProgressEvent {
+    stage: String,
+    downloaded: u64,
+    total: Option<u64>,
+    percent: Option<u8>,
+}
+
+fn normalize_version(raw: &str) -> &str {
+    raw.trim().trim_start_matches(['v', 'V']).trim()
+}
+
+fn parse_version(raw: &str) -> Option<semver::Version> {
+    semver::Version::parse(normalize_version(raw)).ok()
+}
+
+/// Whether `latest` is a newer release than `current`.
+///
+/// Falls back to a plain inequality when either side is not strict semver
+/// (for example a hand-written tag), so a genuinely different release tag is
+/// still surfaced to the user.
+fn is_newer_version(latest: &str, current: &str) -> bool {
+    match (parse_version(latest), parse_version(current)) {
+        (Some(latest), Some(current)) => latest > current,
+        _ => normalize_version(latest) != normalize_version(current),
+    }
+}
+
+fn emit_update_progress(
+    app: &AppHandle,
+    stage: &str,
+    downloaded: u64,
+    total: Option<u64>,
+    percent: Option<u8>,
+) {
+    let payload = UpdateProgressEvent {
+        stage: stage.to_string(),
+        downloaded,
+        total,
+        percent,
+    };
+    if let Err(error) = app.emit(UPDATE_PROGRESS_EVENT, payload) {
+        tracing::warn!(%error, "failed to emit update progress");
+    }
+}
+
+/// Second-chance check against the public GitHub Releases API.
+///
+/// Used when the signed updater manifest (`latest.json`) is missing or the
+/// updater endpoint is unreachable. Such releases cannot be installed
+/// in-app because there is no signed artifact metadata, so the result is
+/// always `can_auto_install: false`.
+async fn check_update_via_github(current_version: &str) -> Result<UpdateCheckResult, String> {
+    let client = reqwest::Client::builder()
+        .user_agent(format!("TranslateRoute/{current_version}"))
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|error| format!("无法初始化更新检查：{error}"))?;
+
+    let response = client
+        .get(GITHUB_LATEST_RELEASE_API)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|error| format!("无法连接 GitHub Releases：{error}"))?;
+
+    if !response.status().is_success() {
+        return Err(format!(
+            "GitHub Releases 返回 HTTP {}",
+            response.status().as_u16()
+        ));
+    }
+
+    let release: serde_json::Value = response
+        .json()
+        .await
+        .map_err(|error| format!("无法解析 GitHub Releases 响应：{error}"))?;
+
+    let latest_version = release
+        .get("tag_name")
+        .and_then(|value| value.as_str())
+        .map(normalize_version)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "GitHub Releases 响应缺少版本号".to_string())?
+        .to_string();
+
+    let available = is_newer_version(&latest_version, current_version);
+    let notes = release
+        .get("body")
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let pub_date = release
+        .get("published_at")
+        .and_then(|value| value.as_str())
+        .map(str::to_string);
+    let release_url = release
+        .get("html_url")
+        .and_then(|value| value.as_str())
+        .filter(|value| value.starts_with("https://"))
+        .unwrap_or(RELEASE_LATEST_URL)
+        .to_string();
+
+    Ok(UpdateCheckResult {
+        current_version: current_version.to_string(),
+        available,
+        latest_version: Some(latest_version),
+        notes,
+        pub_date,
+        can_auto_install: false,
+        release_url,
+        fallback_reason: available
+            .then(|| "该版本未提供自动更新清单，请前往 Release 页面下载".to_string()),
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn check_update(app: AppHandle) -> Result<UpdateCheckResult, String> {
+    let current_version = app.package_info().version.to_string();
+
+    let updater_outcome = match app.updater() {
+        Ok(updater) => Some(updater.check().await),
+        Err(error) => {
+            tracing::warn!(%error, "updater plugin unavailable; using GitHub fallback");
+            None
+        }
+    };
+
+    match updater_outcome {
+        Some(Ok(Some(update))) => Ok(UpdateCheckResult {
+            current_version,
+            available: true,
+            latest_version: Some(update.version.clone()),
+            notes: update.body.clone(),
+            pub_date: update.date.map(|date| date.to_string()),
+            can_auto_install: true,
+            release_url: RELEASE_LATEST_URL.to_string(),
+            fallback_reason: None,
+        }),
+        Some(Ok(None)) => Ok(UpdateCheckResult {
+            current_version: current_version.clone(),
+            available: false,
+            latest_version: Some(current_version),
+            notes: None,
+            pub_date: None,
+            can_auto_install: false,
+            release_url: RELEASE_LATEST_URL.to_string(),
+            fallback_reason: None,
+        }),
+        Some(Err(error)) => {
+            tracing::warn!(
+                %error,
+                "signed update manifest unavailable; using GitHub fallback"
+            );
+            check_update_via_github(&current_version).await.map_err(|fallback_error| {
+                format!(
+                    "更新检查失败：暂时无法连接更新服务（{error}）；GitHub Releases 亦不可用（{fallback_error}）。请稍后重试或前往 {RELEASE_LATEST_URL} 手动下载。"
+                )
+            })
+        }
+        None => check_update_via_github(&current_version).await.map_err(|fallback_error| {
+            format!(
+                "更新检查失败：内置更新器不可用；GitHub Releases 亦不可用（{fallback_error}）。请稍后重试或前往 {RELEASE_LATEST_URL} 手动下载。"
+            )
+        }),
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn install_update(app: AppHandle, state: State<'_, AppRuntime>) -> Result<(), String> {
+    let updater = app
+        .updater()
+        .map_err(|error| format!("更新器不可用：{error}"))?;
+    let Some(update) = updater
+        .check()
+        .await
+        .map_err(|error| format!("检查更新失败：{error}"))?
+    else {
+        return Err("当前已是最新版本".to_string());
+    };
+
+    emit_update_progress(&app, "downloading", 0, None, Some(0));
+
+    let progress_app = app.clone();
+    let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let downloaded_progress = downloaded.clone();
+    let downloaded_finish = downloaded.clone();
+    let mut last_emitted_bytes: u64 = 0;
+    let mut last_percent: Option<u8> = Some(0);
+
+    let download_result = update
+        .download_and_install(
+            move |chunk_len, content_len| {
+                let downloaded = downloaded_progress.fetch_add(chunk_len as u64, Ordering::Relaxed)
+                    + chunk_len as u64;
+                let percent = content_len
+                    .filter(|total| *total > 0)
+                    .map(|total| ((downloaded.min(total) * 100) / total).min(100) as u8);
+                let should_emit = percent != last_percent
+                    || (percent.is_none() && downloaded - last_emitted_bytes >= 512 * 1024);
+                if should_emit {
+                    last_percent = percent;
+                    last_emitted_bytes = downloaded;
+                    emit_update_progress(
+                        &progress_app,
+                        "downloading",
+                        downloaded,
+                        content_len,
+                        percent,
+                    );
+                }
+            },
+            {
+                let finish_app = app.clone();
+                move || {
+                    emit_update_progress(
+                        &finish_app,
+                        "installing",
+                        downloaded_finish.load(Ordering::Relaxed),
+                        None,
+                        Some(100),
+                    );
+                }
+            },
+        )
+        .await;
+
+    download_result.map_err(|error| format!("更新下载或安装失败：{error}"))?;
+
+    // Release the local 127.0.0.1 listener before the new build starts so the
+    // fresh process can bind the same port immediately.
+    state.quitting.store(true, Ordering::SeqCst);
+    state.runtime.stop().await;
+
+    app.restart()
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
@@ -595,6 +851,7 @@ pub fn run() {
             MacosLauncher::LaunchAgent,
             None,
         ))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let runtime = Arc::new(ProxyRuntime::new(&data_dir).map_err(any_error)?);
@@ -662,7 +919,9 @@ pub fn run() {
             trigger_sync,
             clear_cache,
             get_logs,
-            quick_translate
+            quick_translate,
+            check_update,
+            install_update
         ])
         .build(tauri::generate_context!())
         .expect("error while building TranslateRoute")
@@ -803,5 +1062,49 @@ mod tests {
         };
         assert_eq!(clear.resolve("existing").unwrap(), "");
         assert_eq!(clear.resolve_optional(Some("existing")).unwrap(), None);
+    }
+
+    #[test]
+    fn version_comparison_handles_patch_bumps() {
+        assert!(is_newer_version("0.1.3", "0.1.2"));
+        assert!(!is_newer_version("0.1.2", "0.1.2"));
+        assert!(is_newer_version("0.1.10", "0.1.2"));
+        assert!(!is_newer_version("0.1.2", "0.1.10"));
+    }
+
+    #[test]
+    fn version_comparison_handles_minor_major_and_prefixes() {
+        assert!(is_newer_version("0.2.0", "0.1.9"));
+        assert!(is_newer_version("1.0.0", "0.99.99"));
+        assert!(!is_newer_version("0.9.9", "1.0.0"));
+        assert!(is_newer_version("v0.1.3", "0.1.2"));
+        assert!(is_newer_version("  V0.2.0  ", "v0.1.2"));
+        assert!(!is_newer_version("v0.1.2", "0.1.2"));
+    }
+
+    #[test]
+    fn version_comparison_uses_calver_style_fallbacks() {
+        // Non-semver tags still surface as an available update when different.
+        assert!(is_newer_version("2026.12.01", "0.1.2"));
+        assert!(!is_newer_version("nightly", "nightly"));
+    }
+
+    #[test]
+    fn update_check_result_serializes_snake_case_fields() {
+        let result = UpdateCheckResult {
+            current_version: "0.1.2".to_string(),
+            available: true,
+            latest_version: Some("0.1.3".to_string()),
+            notes: Some("notes".to_string()),
+            pub_date: Some("2026-12-10T00:00:00Z".to_string()),
+            can_auto_install: false,
+            release_url: RELEASE_LATEST_URL.to_string(),
+            fallback_reason: Some("fallback".to_string()),
+        };
+        let rendered = serde_json::to_value(&result).unwrap();
+        assert_eq!(rendered["current_version"], "0.1.2");
+        assert_eq!(rendered["available"], true);
+        assert_eq!(rendered["can_auto_install"], false);
+        assert_eq!(rendered["fallback_reason"], "fallback");
     }
 }

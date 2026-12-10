@@ -1,6 +1,6 @@
 [package]
 name = "translateroute"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 description = "TranslateRoute desktop translation router"
 license = "MIT"
@@ -22,8 +22,11 @@ translateroute-core = { path = "crates/translateroute-core" }
 tauri = { version = "2", features = ["tray-icon", "image-png", "image-ico"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tracing = "0.1"
+semver = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 

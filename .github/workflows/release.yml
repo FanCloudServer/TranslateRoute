@@ -25,6 +25,11 @@ jobs:
         with:
           components: clippy
 
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
       - name: Rust core tests
         run: cargo test --manifest-path src-tauri/crates/translateroute-core/Cargo.toml
 
@@ -50,12 +55,15 @@ jobs:
       matrix:
         include:
           - platform: windows-latest
+            os_label: windows
             args: ""
             target: ""
           - platform: macos-latest
+            os_label: macos
             args: "--target aarch64-apple-darwin"
             target: aarch64-apple-darwin
           - platform: macos-latest
+            os_label: macos
             args: "--target x86_64-apple-darwin"
             target: x86_64-apple-darwin
     steps:
@@ -76,6 +84,12 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          key: ${{ matrix.platform }}-${{ matrix.target }}
+
       - name: Install frontend dependencies
         run: npm ci
 
@@ -83,6 +97,8 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: v__VERSION__
           releaseName: "TranslateRoute v__VERSION__"
@@ -96,5 +112,7 @@ jobs:
             Configure the ARM sync address and `EDGE_SYNC_TOKEN` after installing.
           releaseDraft: false
           prerelease: false
+          updaterJsonPreferNsis: true
+          releaseAssetNamePattern: "[name]_[version]_${{ matrix.os_label }}_[arch][setup][ext]"
           args: ${{ matrix.args }}
 

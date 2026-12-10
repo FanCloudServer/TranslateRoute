@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 export type RoutingMode = "auto" | "fast";
 export type TrayIconMode = "template" | "dark" | "app" | "custom";
@@ -154,6 +155,31 @@ export interface TranslationResult {
   billed_chars: number;
   attempts: { provider_id: string; ok: boolean; error?: string; retryable: boolean }[];
 }
+
+export interface UpdateCheckResult {
+  current_version: string;
+  available: boolean;
+  latest_version: string | null;
+  notes: string | null;
+  pub_date: string | null;
+  can_auto_install: boolean;
+  release_url: string;
+  fallback_reason: string | null;
+}
+
+export type UpdateStage = "downloading" | "installing";
+
+export interface UpdateProgressEvent {
+  stage: UpdateStage;
+  downloaded: number;
+  total: number | null;
+  percent: number | null;
+}
+
+export const RELEASE_PAGE_URL =
+  "https://github.com/FanCloudServer/TranslateRoute/releases/latest";
+
+const DEMO_CURRENT_VERSION = "0.1.2";
 
 const runningInTauri = typeof window !== "undefined" && isTauri();
 
@@ -512,6 +538,19 @@ async function demoInvoke<T>(command: string, args?: Record<string, unknown>): P
         billed_chars: 18,
         attempts: [{ provider_id: "aliyun-pro", ok: true, retryable: false }],
       } as T;
+    case "check_update":
+      return {
+        current_version: DEMO_CURRENT_VERSION,
+        available: false,
+        latest_version: DEMO_CURRENT_VERSION,
+        notes: null,
+        pub_date: null,
+        can_auto_install: false,
+        release_url: RELEASE_PAGE_URL,
+        fallback_reason: null,
+      } as T;
+    case "install_update":
+      throw new Error("浏览器演示模式无法安装更新，请在桌面应用中操作");
     default:
       throw new Error(`演示模式不支持命令：${command}`);
   }
@@ -545,5 +584,26 @@ export const api = {
       target_lang: targetLang,
       model: model ?? null,
     }),
+  checkUpdate: () => invokeCommand<UpdateCheckResult>("check_update"),
+  installUpdate: () => invokeCommand<void>("install_update"),
 };
+
+/**
+ * Subscribe to `update-progress` events emitted by the Rust updater.
+ * Returns a no-op unsubscribe function in browser preview mode.
+ */
+export async function onUpdateProgress(
+  callback: (event: UpdateProgressEvent) => void,
+): Promise<() => void> {
+  if (!runningInTauri) {
+    return () => {};
+  }
+  try {
+    return await listen<UpdateProgressEvent>("update-progress", (event) => {
+      callback(event.payload);
+    });
+  } catch {
+    return () => {};
+  }
+}
 
