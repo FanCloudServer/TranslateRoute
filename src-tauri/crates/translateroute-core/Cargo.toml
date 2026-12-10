@@ -1,6 +1,6 @@
 [package]
 name = "translateroute-core"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "TranslateRoute local translation proxy core (no Tauri/GTK dependencies)"
 license = "MIT"

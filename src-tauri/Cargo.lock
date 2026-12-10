@@ -4454,7 +4454,7 @@ dependencies = [
 
 [[package]]
 name = "translateroute"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -4469,7 +4469,7 @@ dependencies = [
 
 [[package]]
 name = "translateroute-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "base64 0.22.1",

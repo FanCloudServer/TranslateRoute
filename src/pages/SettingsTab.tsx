@@ -703,8 +703,8 @@ export default function SettingsTab({ notify, onSaved }: SettingsTabProps) {
             <span className="check-copy">
               <strong>显示系统托盘图标</strong>
               <span>
-                关闭后隐藏菜单栏 / 托盘图标；Windows 下关闭主窗口将直接退出服务，
-                macOS 可从程序坞重新打开。
+                关闭后隐藏菜单栏 / 托盘图标；macOS 关闭窗口后仍在后台运行并隐藏程序坞图标，可从启动台或应用程序重新打开；Windows
+                下关闭主窗口将直接退出服务。
               </span>
             </span>
           </label>

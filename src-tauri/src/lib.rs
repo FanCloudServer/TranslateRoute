@@ -200,13 +200,10 @@ fn hide_main_window(app: &AppHandle) {
     }
     #[cfg(target_os = "macos")]
     {
-        let show_tray_icon = app.state::<AppRuntime>().runtime.config().show_tray_icon;
-        let policy = if show_tray_icon {
-            tauri::ActivationPolicy::Accessory
-        } else {
-            tauri::ActivationPolicy::Regular
-        };
-        let _ = app.set_activation_policy(policy);
+        // Always hide the Dock icon when the main window is closed on macOS;
+        // the proxy keeps running in the background and can be reopened from
+        // the menu bar tray icon, Launchpad, Spotlight, or /Applications.
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     }
 }
 
@@ -325,10 +322,6 @@ fn apply_tray_settings(app: &AppHandle, resolved: Option<(Image<'static>, bool)>
     }
     if let Err(error) = tray.set_visible(visible) {
         tracing::warn!(%error, "failed to update tray visibility");
-    }
-    #[cfg(target_os = "macos")]
-    if !visible {
-        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
     }
 }
 
