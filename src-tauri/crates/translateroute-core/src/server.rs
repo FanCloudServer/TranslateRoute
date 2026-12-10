@@ -422,11 +422,12 @@ async fn deeplx_translate(
         Err(error) => {
             let status = StatusCode::from_u16(error.status_code())
                 .unwrap_or(StatusCode::BAD_GATEWAY);
+            let error_details = error.details();
             state.db.log_event_safe(
                 "WARN",
                 None,
                 &format!("DeepLX request failed ({})", error.code()),
-                Some(&json!({ "code": error.code() })),
+                Some(&error_details),
                 Utc::now(),
             );
             deeplx_error_response(status, error.code(), &error.to_string())

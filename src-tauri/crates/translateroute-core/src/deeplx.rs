@@ -201,7 +201,7 @@ pub enum DeepLxError {
     Disabled,
     #[error("没有启用的 DeepLX 节点")]
     NoNodes,
-    #[error("所有 DeepLX 节点均失败（已尝试 {attempted} 个节点）")]
+    #[error("所有 DeepLX 节点均失败（已发起 {attempted} 次请求）")]
     Unavailable { attempted: usize },
     #[error("{0}")]
     InvalidRequest(String),
@@ -223,6 +223,15 @@ impl DeepLxError {
             Self::Unavailable { .. } => "deeplx_upstream_unavailable",
             Self::InvalidRequest(_) => "invalid_request",
         }
+    }
+
+    pub fn details(&self) -> Value {
+        let mut details = json!({ "code": self.code() });
+        if let Self::Unavailable { attempted } = self {
+            details["attempted"] = json!(attempted);
+            details["automatic_retries"] = json!(DEFAULT_RETRIES);
+        }
+        details
     }
 }
 
