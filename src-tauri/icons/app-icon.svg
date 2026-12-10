@@ -1,0 +1,54 @@
+<svg fill="none" id="app-icon-svg" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<linearGradient gradientUnits="userSpaceOnUse" id="tr-bg-grad" x1="100" x2="924" y1="100" y2="924">
+<stop offset="0%" stop-color="#141824"></stop>
+<stop offset="100%" stop-color="#1E293B"></stop>
+</linearGradient>
+<linearGradient gradientUnits="userSpaceOnUse" id="tr-top-highlight" x1="512" x2="512" y1="100" y2="924">
+<stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16"></stop>
+<stop offset="35%" stop-color="#FFFFFF" stop-opacity="0.03"></stop>
+<stop offset="100%" stop-color="#000000" stop-opacity="0.2"></stop>
+</linearGradient>
+<radialGradient cx="512" cy="512" gradientUnits="userSpaceOnUse" id="tr-cyan-glow" r="340">
+<stop offset="0%" stop-color="#22D3EE" stop-opacity="0.22"></stop>
+<stop offset="55%" stop-color="#38BDF8" stop-opacity="0.08"></stop>
+<stop offset="100%" stop-color="#141824" stop-opacity="0"></stop>
+</radialGradient>
+<linearGradient gradientUnits="userSpaceOnUse" id="tr-accent-grad" x1="250" x2="774" y1="250" y2="774">
+<stop offset="0%" stop-color="#22D3EE"></stop>
+<stop offset="100%" stop-color="#38BDF8"></stop>
+</linearGradient>
+</defs>
+<g id="app-icon-artwork">
+<!-- Squircle Base -->
+<rect fill="url(#tr-bg-grad)" height="824" rx="184" width="824" x="100" y="100"></rect>
+<!-- Soft Radial Glow -->
+<rect fill="url(#tr-cyan-glow)" height="824" rx="184" width="824" x="100" y="100"></rect>
+<!-- 1px Inner Top Highlight Stroke -->
+<rect height="822" rx="183" stroke="url(#tr-top-highlight)" stroke-width="2" width="822" x="101" y="101"></rect>
+<!-- Top-Left Geometric "文" Glyph -->
+<g stroke="#F8FAFC" stroke-linecap="round" stroke-linejoin="round" stroke-width="34">
+<line x1="354" x2="354" y1="248" y2="294"></line>
+<line x1="252" x2="456" y1="306" y2="306"></line>
+<path d="M294 306 C306 382, 344 434, 434 468"></path>
+<path d="M414 306 C402 382, 364 434, 274 468"></path>
+</g>
+<!-- Bottom-Right Geometric "A" Glyph -->
+<g stroke="#F8FAFC" stroke-linecap="round" stroke-linejoin="round" stroke-width="34">
+<path d="M582 764 L668 548 L754 764"></path>
+<line x1="612" x2="724" y1="696" y2="696"></line>
+</g>
+<!-- Bidirectional Fast-Routing Arcs in Electric Cyan -->
+<g stroke="url(#tr-accent-grad)" stroke-linecap="round" stroke-linejoin="round" stroke-width="26">
+<!-- Upper-Right Route Arc -->
+<path d="M518 308 C638 308, 708 378, 708 486"></path>
+<polyline points="676,458 708,492 740,458"></polyline>
+<!-- Lower-Left Route Arc -->
+<path d="M506 716 C386 716, 316 646, 316 538"></path>
+<polyline points="284,566 316,532 348,566"></polyline>
+</g>
+<!-- Crisp Circular Node Endpoints -->
+<circle cx="518" cy="308" fill="#22D3EE" r="18"></circle>
+<circle cx="506" cy="716" fill="#38BDF8" r="18"></circle>
+</g>
+</svg>

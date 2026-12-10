@@ -84,17 +84,91 @@ export default function App() {
     <div className="app">
       <header className="app-header">
         <div className="brand">
-          <svg className="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
-            <rect width="32" height="32" rx="7" fill="#c74634" />
-            <path
-              d="M8.3 22.4 L16 9.4 L23.7 22.4"
-              fill="none"
-              stroke="#fff"
-              strokeWidth="3.2"
-              strokeLinejoin="miter"
+          {/* Stitch "Obsidian Cyan" app icon: 文 / A glyphs + routing arcs. */}
+          <svg
+            className="brand-mark"
+            viewBox="0 0 1024 1024"
+            aria-hidden="true"
+          >
+            <defs>
+              <linearGradient
+                id="brand-bg-grad"
+                gradientUnits="userSpaceOnUse"
+                x1="100"
+                x2="924"
+                y1="100"
+                y2="924"
+              >
+                <stop offset="0%" stopColor="#141824" />
+                <stop offset="100%" stopColor="#1E293B" />
+              </linearGradient>
+              <radialGradient
+                id="brand-cyan-glow"
+                cx="512"
+                cy="512"
+                gradientUnits="userSpaceOnUse"
+                r="340"
+              >
+                <stop offset="0%" stopColor="#22D3EE" stopOpacity="0.22" />
+                <stop offset="55%" stopColor="#38BDF8" stopOpacity="0.08" />
+                <stop offset="100%" stopColor="#141824" stopOpacity="0" />
+              </radialGradient>
+              <linearGradient
+                id="brand-accent-grad"
+                gradientUnits="userSpaceOnUse"
+                x1="250"
+                x2="774"
+                y1="250"
+                y2="774"
+              >
+                <stop offset="0%" stopColor="#22D3EE" />
+                <stop offset="100%" stopColor="#38BDF8" />
+              </linearGradient>
+            </defs>
+            <rect
+              fill="url(#brand-bg-grad)"
+              height="824"
+              rx="184"
+              width="824"
+              x="100"
+              y="100"
             />
-            <rect x="6.1" y="20.2" width="4.4" height="4.4" fill="#fff" />
-            <rect x="21.5" y="20.2" width="4.4" height="4.4" fill="#fff" />
+            <rect
+              fill="url(#brand-cyan-glow)"
+              height="824"
+              rx="184"
+              width="824"
+              x="100"
+              y="100"
+            />
+            <g
+              stroke="#F8FAFC"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth="34"
+              fill="none"
+            >
+              <line x1="354" x2="354" y1="248" y2="294" />
+              <line x1="252" x2="456" y1="306" y2="306" />
+              <path d="M294 306 C306 382, 344 434, 434 468" />
+              <path d="M414 306 C402 382, 364 434, 274 468" />
+              <path d="M582 764 L668 548 L754 764" />
+              <line x1="612" x2="724" y1="696" y2="696" />
+            </g>
+            <g
+              stroke="url(#brand-accent-grad)"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth="26"
+              fill="none"
+            >
+              <path d="M518 308 C638 308, 708 378, 708 486" />
+              <polyline points="676,458 708,492 740,458" />
+              <path d="M506 716 C386 716, 316 646, 316 538" />
+              <polyline points="284,566 316,532 348,566" />
+            </g>
+            <circle cx="518" cy="308" fill="#22D3EE" r="18" />
+            <circle cx="506" cy="716" fill="#38BDF8" r="18" />
           </svg>
           <div>
             <div className="brand-name">TranslateRoute</div>

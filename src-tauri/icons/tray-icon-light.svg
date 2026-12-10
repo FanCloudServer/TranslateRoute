@@ -1,0 +1,17 @@
+<svg fill="none" id="tray-icon-svg" viewBox="0 0 44 44" xmlns="http://www.w3.org/2000/svg">
+<g id="tray-icon-artwork" stroke="#F8FAFC" stroke-linecap="round" stroke-linejoin="round" stroke-width="3">
+<!-- Minimalist "文" top-left -->
+<line x1="14" x2="14" y1="8.5" y2="11"></line>
+<line x1="8" x2="20" y1="11.5" y2="11.5"></line>
+<path d="M10.5 11.5 C11 16, 13.5 18.5, 18.5 20"></path>
+<path d="M17.5 11.5 C17 16, 14.5 18.5, 9.5 20"></path>
+<!-- Minimalist "A" bottom-right -->
+<path d="M25 36.5 L30.5 23.5 L36 36.5"></path>
+<line x1="27" x2="34" y1="32.5" y2="32.5"></line>
+<!-- Opposing Curved Route Arrows -->
+<path d="M24 11 C31 11, 35 15, 35 20.5"></path>
+<polyline points="32.5,18.5 35,21 37.5,18.5"></polyline>
+<path d="M20 33 C13 33, 9 29, 9 23.5"></path>
+<polyline points="6.5,25.5 9,23 11.5,25.5"></polyline>
+</g>
+</svg>

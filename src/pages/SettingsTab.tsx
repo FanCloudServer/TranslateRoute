@@ -3,7 +3,9 @@ import {
   Database,
   Eye,
   EyeOff,
+  FileImage,
   Globe2,
+  Monitor,
   Power,
   Save,
   Server,
@@ -15,12 +17,178 @@ import {
   type SecretAction,
   type Settings,
   type SettingsUpdate,
+  type TrayIconMode,
 } from "../api/tauri";
 import { errorText } from "../lib/utils";
 
 interface SettingsTabProps {
   notify: (message: string) => void;
   onSaved: () => Promise<void>;
+}
+
+const TRAY_MODES: {
+  id: TrayIconMode;
+  label: string;
+  hint: string;
+}[] = [
+  {
+    id: "template",
+    label: "单色模板（推荐）",
+    hint: "专属单色图标：macOS 菜单栏自动反色，Windows 深色任务栏下清晰可见。",
+  },
+  {
+    id: "dark",
+    label: "深色单色",
+    hint: "黑色单色图标，适合 Windows 浅色任务栏。",
+  },
+  {
+    id: "app",
+    label: "应用彩色",
+    hint: "直接使用完整的彩色应用图标。",
+  },
+  {
+    id: "custom",
+    label: "自定义文件",
+    hint: "使用本地 PNG / ICO 文件作为托盘图标。",
+  },
+];
+
+function MonochromeTrayGlyph() {
+  return (
+    <svg
+      viewBox="0 0 44 44"
+      width="16"
+      height="16"
+      fill="none"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth="3"
+      aria-hidden="true"
+    >
+      <line x1="14" x2="14" y1="8.5" y2="11" />
+      <line x1="8" x2="20" y1="11.5" y2="11.5" />
+      <path d="M10.5 11.5 C11 16, 13.5 18.5, 18.5 20" />
+      <path d="M17.5 11.5 C17 16, 14.5 18.5, 9.5 20" />
+      <path d="M25 36.5 L30.5 23.5 L36 36.5" />
+      <line x1="27" x2="34" y1="32.5" y2="32.5" />
+      <path d="M24 11 C31 11, 35 15, 35 20.5" />
+      <polyline points="32.5,18.5 35,21 37.5,18.5" />
+      <path d="M20 33 C13 33, 9 29, 9 23.5" />
+      <polyline points="6.5,25.5 9,23 11.5,25.5" />
+    </svg>
+  );
+}
+
+function ColorAppGlyph() {
+  return (
+    <svg viewBox="0 0 1024 1024" width="16" height="16" aria-hidden="true">
+      <defs>
+        <linearGradient
+          id="tray-preview-bg"
+          gradientUnits="userSpaceOnUse"
+          x1="100"
+          x2="924"
+          y1="100"
+          y2="924"
+        >
+          <stop offset="0%" stopColor="#141824" />
+          <stop offset="100%" stopColor="#1E293B" />
+        </linearGradient>
+        <linearGradient
+          id="tray-preview-accent"
+          gradientUnits="userSpaceOnUse"
+          x1="250"
+          x2="774"
+          y1="250"
+          y2="774"
+        >
+          <stop offset="0%" stopColor="#22D3EE" />
+          <stop offset="100%" stopColor="#38BDF8" />
+        </linearGradient>
+      </defs>
+      <rect
+        fill="url(#tray-preview-bg)"
+        height="824"
+        rx="184"
+        width="824"
+        x="100"
+        y="100"
+      />
+      <g
+        stroke="#F8FAFC"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="42"
+        fill="none"
+      >
+        <line x1="354" x2="354" y1="248" y2="294" />
+        <line x1="252" x2="456" y1="306" y2="306" />
+        <path d="M294 306 C306 382, 344 434, 434 468" />
+        <path d="M414 306 C402 382, 364 434, 274 468" />
+        <path d="M582 764 L668 548 L754 764" />
+        <line x1="612" x2="724" y1="696" y2="696" />
+      </g>
+      <g
+        stroke="url(#tray-preview-accent)"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="32"
+        fill="none"
+      >
+        <path d="M518 308 C638 308, 708 378, 708 486" />
+        <path d="M506 716 C386 716, 316 646, 316 538" />
+      </g>
+    </svg>
+  );
+}
+
+function TrayPreview({ mode }: { mode: TrayIconMode }) {
+  const active = TRAY_MODES.find((item) => item.id === mode);
+  return (
+    <div
+      className="tray-preview"
+      role="img"
+      aria-label={`当前托盘图标预览：${active?.label ?? mode}`}
+    >
+      <span
+        className={`tray-chip ${mode === "template" ? "is-active" : ""}`}
+        title="单色模板：透明背景，跟随系统反色"
+      >
+        <span className="tray-chip-art tray-chip-art-dark">
+          <MonochromeTrayGlyph />
+        </span>
+        模板
+      </span>
+      <span
+        className={`tray-chip ${mode === "dark" ? "is-active" : ""}`}
+        title="深色单色：黑色图标，适合浅色任务栏"
+      >
+        <span className="tray-chip-art tray-chip-art-light">
+          <MonochromeTrayGlyph />
+        </span>
+        深色
+      </span>
+      <span
+        className={`tray-chip ${mode === "app" ? "is-active" : ""}`}
+        title="应用彩色图标"
+      >
+        <span className="tray-chip-art tray-chip-art-app">
+          <ColorAppGlyph />
+        </span>
+        彩色
+      </span>
+      <span
+        className={`tray-chip ${mode === "custom" ? "is-active" : ""}`}
+        title="自定义 PNG / ICO 文件"
+      >
+        <span className="tray-chip-art">
+          <FileImage size={13} aria-hidden="true" />
+        </span>
+        自定义
+      </span>
+    </div>
+  );
 }
 
 export default function SettingsTab({ notify, onSaved }: SettingsTabProps) {
@@ -108,6 +276,18 @@ export default function SettingsTab({ notify, onSaved }: SettingsTabProps) {
       setError("缓存 TTL 必须在 1–3650 天之间");
       return;
     }
+    if (
+      draft.show_tray_icon &&
+      draft.tray_icon_mode === "custom" &&
+      draft.custom_tray_icon_path.trim() === ""
+    ) {
+      setError("请填写自定义托盘图标路径，或改用内置图标样式");
+      return;
+    }
+    if (draft.custom_tray_icon_path.includes("\0")) {
+      setError("自定义托盘图标路径不能包含 NUL 字符");
+      return;
+    }
     if (tokenAction === "replace" && tokenValue.trim() === "") {
       setError("请输入新的同步令牌，或选择保留/清除");
       return;
@@ -129,6 +309,9 @@ export default function SettingsTab({ notify, onSaved }: SettingsTabProps) {
         cache_ttl_days: ttl,
         autostart: draft.autostart,
         sync_interval_secs: interval,
+        show_tray_icon: draft.show_tray_icon,
+        tray_icon_mode: draft.tray_icon_mode,
+        custom_tray_icon_path: draft.custom_tray_icon_path.trim(),
         edge_sync_token: {
           action: tokenAction,
           value: tokenAction === "replace" ? tokenValue : null,
@@ -496,6 +679,87 @@ export default function SettingsTab({ notify, onSaved }: SettingsTabProps) {
         </div>
       </section>
 
+      <section className="panel">
+        <div className="panel-head">
+          <span className="panel-title">
+            <Monitor size={12} aria-hidden="true" />
+            系统托盘
+          </span>
+          <span className={`badge ${draft.show_tray_icon ? "badge-ok" : ""}`}>
+            {draft.show_tray_icon
+              ? TRAY_MODES.find((item) => item.id === draft.tray_icon_mode)?.label
+              : "已隐藏"}
+          </span>
+        </div>
+        <div className="panel-body">
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={draft.show_tray_icon}
+              onChange={(event) =>
+                update("show_tray_icon", event.target.checked)
+              }
+            />
+            <span className="check-copy">
+              <strong>显示系统托盘图标</strong>
+              <span>
+                关闭后隐藏菜单栏 / 托盘图标；Windows 下关闭主窗口将直接退出服务，
+                macOS 可从程序坞重新打开。
+              </span>
+            </span>
+          </label>
+
+          <div className="divider" style={{ margin: "10px 0" }} />
+
+          <div className="field">
+            <label>托盘图标样式</label>
+            <div className="tray-settings">
+              <TrayPreview mode={draft.tray_icon_mode} />
+              <div className="segmented" role="group" aria-label="托盘图标样式">
+                {TRAY_MODES.map((option) => (
+                  <button
+                    key={option.id}
+                    type="button"
+                    aria-pressed={draft.tray_icon_mode === option.id}
+                    disabled={!draft.show_tray_icon}
+                    onClick={() => update("tray_icon_mode", option.id)}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <span className="hint">
+              {
+                TRAY_MODES.find((item) => item.id === draft.tray_icon_mode)
+                  ?.hint
+              }
+            </span>
+          </div>
+
+          {draft.tray_icon_mode === "custom" && (
+            <div className="field" style={{ marginTop: 9 }}>
+              <label htmlFor="tray-custom-path">自定义图标文件</label>
+              <input
+                id="tray-custom-path"
+                className="input input-mono"
+                value={draft.custom_tray_icon_path}
+                placeholder={"/path/to/icon.png 或 C:\\path\\to\\icon.png"}
+                onChange={(event) =>
+                  update("custom_tray_icon_path", event.target.value)
+                }
+                disabled={!draft.show_tray_icon}
+                spellCheck={false}
+              />
+              <span className="hint">
+                支持 PNG / ICO，大小 ≤ 2 MB，保存后立即生效（不会重启应用）。
+              </span>
+            </div>
+          )}
+
+        </div>
+      </section>
+
       <div className="panel">
         <div className="settings-actions">
           <span className="muted" style={{ fontSize: 10.5 }}>
@@ -520,7 +784,9 @@ export default function SettingsTab({ notify, onSaved }: SettingsTabProps) {
 
       <div className="muted" style={{ fontSize: 10, padding: "0 2px 4px" }}>
         <Power size={10} aria-hidden="true" style={{ verticalAlign: "-1px" }} />{" "}
-        关闭窗口会隐藏到系统托盘；真正退出请使用托盘菜单「退出」。
+        {draft.show_tray_icon
+          ? "关闭窗口会隐藏到系统托盘；真正退出请使用托盘菜单「退出」。"
+          : "未启用托盘图标：Windows / Linux 下关闭窗口即退出服务，macOS 可从程序坞重新打开。"}
       </div>
     </div>
   );

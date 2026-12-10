@@ -80,6 +80,12 @@ pub struct LocalConfig {
     pub cache_ttl_days: u32,
     pub autostart: bool,
     pub sync_interval_secs: u64,
+    #[serde(default = "default_show_tray_icon")]
+    pub show_tray_icon: bool,
+    #[serde(default = "default_tray_icon_mode")]
+    pub tray_icon_mode: TrayIconMode,
+    #[serde(default = "default_custom_tray_icon_path")]
+    pub custom_tray_icon_path: String,
 }
 
 impl Default for LocalConfig {
@@ -95,6 +101,9 @@ impl Default for LocalConfig {
             cache_ttl_days: DEFAULT_CACHE_TTL_DAYS,
             autostart: false,
             sync_interval_secs: DEFAULT_SYNC_INTERVAL_SECS,
+            show_tray_icon: default_show_tray_icon(),
+            tray_icon_mode: default_tray_icon_mode(),
+            custom_tray_icon_path: default_custom_tray_icon_path(),
         }
     }
 }
@@ -112,8 +121,56 @@ impl fmt::Debug for LocalConfig {
             .field("cache_ttl_days", &self.cache_ttl_days)
             .field("autostart", &self.autostart)
             .field("sync_interval_secs", &self.sync_interval_secs)
+            .field("show_tray_icon", &self.show_tray_icon)
+            .field("tray_icon_mode", &self.tray_icon_mode)
+            .field("custom_tray_icon_path", &self.custom_tray_icon_path)
             .finish()
     }
+}
+
+/// Chosen look of the system tray / menu bar icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TrayIconMode {
+    /// Dedicated monochrome icon: template image on macOS, light glyph on
+    /// Windows/Linux so it stays crisp on a dark taskbar.
+    #[default]
+    Template,
+    /// Monochrome dark glyph for light taskbars (never a template image).
+    Dark,
+    /// The full-color application icon.
+    App,
+    /// A user-supplied local PNG/ICO file.
+    Custom,
+}
+
+impl TrayIconMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Template => "template",
+            Self::Dark => "dark",
+            Self::App => "app",
+            Self::Custom => "custom",
+        }
+    }
+}
+
+impl fmt::Display for TrayIconMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+fn default_show_tray_icon() -> bool {
+    true
+}
+
+fn default_tray_icon_mode() -> TrayIconMode {
+    TrayIconMode::Template
+}
+
+fn default_custom_tray_icon_path() -> String {
+    String::new()
 }
 
 fn redact(value: &str) -> &'static str {
@@ -143,6 +200,7 @@ impl LocalConfig {
             .local_api_key
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
+        self.custom_tray_icon_path = self.custom_tray_icon_path.trim().to_string();
         self.validate()?;
         Ok(self)
     }
@@ -167,6 +225,18 @@ impl LocalConfig {
             return Err(ConfigError::Invalid(
                 "cache_ttl_days must be between 1 and 3650".to_string(),
             ));
+        }
+        if self.show_tray_icon && self.tray_icon_mode == TrayIconMode::Custom {
+            if self.custom_tray_icon_path.trim().is_empty() {
+                return Err(ConfigError::Invalid(
+                    "custom_tray_icon_path must be set when tray_icon_mode is 'custom'".to_string(),
+                ));
+            }
+            if self.custom_tray_icon_path.contains('\0') {
+                return Err(ConfigError::Invalid(
+                    "custom_tray_icon_path must not contain NUL bytes".to_string(),
+                ));
+            }
         }
         if !self.arm_base_url.is_empty() {
             let url = Url::parse(&self.arm_base_url).map_err(|error| {
@@ -342,9 +412,112 @@ mod tests {
         assert!(config.cache_enabled);
         assert!(!config.autostart);
         assert_eq!(config.routing_mode, RoutingMode::Auto);
+        assert!(config.show_tray_icon);
+        assert_eq!(config.tray_icon_mode, TrayIconMode::Template);
+        assert!(config.custom_tray_icon_path.is_empty());
         assert!(config.client_id.starts_with("desktop-"));
         assert_eq!(config.client_id.len(), "desktop-".len() + 8);
         assert!(is_valid_client_id(&config.client_id));
+    }
+
+    #[test]
+    fn tray_icon_mode_serializes_lowercase() {
+        assert_eq!(
+            serde_json::to_string(&TrayIconMode::Template).unwrap(),
+            "\"template\""
+        );
+        assert_eq!(
+            serde_json::to_string(&TrayIconMode::Dark).unwrap(),
+            "\"dark\""
+        );
+        assert_eq!(
+            serde_json::to_string(&TrayIconMode::App).unwrap(),
+            "\"app\""
+        );
+        assert_eq!(
+            serde_json::to_string(&TrayIconMode::Custom).unwrap(),
+            "\"custom\""
+        );
+        assert_eq!(TrayIconMode::default(), TrayIconMode::Template);
+    }
+
+    #[test]
+    fn legacy_config_without_tray_fields_deserializes_with_defaults() {
+        // Config written by a release that predates the tray settings.
+        let legacy = r#"{
+            "arm_base_url": "https://sync.example.com/translate-api",
+            "edge_sync_token": "tr-sync-legacy-token",
+            "client_id": "desktop-12345678",
+            "listen_port": 19009,
+            "local_api_key": null,
+            "routing_mode": "auto",
+            "cache_enabled": true,
+            "cache_ttl_days": 14,
+            "autostart": false,
+            "sync_interval_secs": 60
+        }"#;
+        let config: LocalConfig = serde_json::from_str(legacy).unwrap();
+        assert!(config.show_tray_icon);
+        assert_eq!(config.tray_icon_mode, TrayIconMode::Template);
+        assert!(config.custom_tray_icon_path.is_empty());
+        assert!(config.validate().is_ok());
+        assert_eq!(config.client_id, "desktop-12345678");
+        assert_eq!(config.listen_port, 19009);
+    }
+
+    #[test]
+    fn custom_tray_icon_requires_path_only_when_visible() {
+        let missing = LocalConfig {
+            tray_icon_mode: TrayIconMode::Custom,
+            ..LocalConfig::default()
+        };
+        assert!(missing.validate().is_err());
+
+        let blank = LocalConfig {
+            tray_icon_mode: TrayIconMode::Custom,
+            custom_tray_icon_path: "   ".to_string(),
+            ..LocalConfig::default()
+        };
+        assert!(blank.validate().is_err());
+
+        let nul = LocalConfig {
+            tray_icon_mode: TrayIconMode::Custom,
+            custom_tray_icon_path: "/tmp/icon\0.png".to_string(),
+            ..LocalConfig::default()
+        };
+        assert!(nul.validate().is_err());
+
+        let ok = LocalConfig {
+            tray_icon_mode: TrayIconMode::Custom,
+            custom_tray_icon_path: " /tmp/icon.png ".to_string(),
+            ..LocalConfig::default()
+        }
+        .normalized()
+        .unwrap();
+        assert_eq!(ok.custom_tray_icon_path, "/tmp/icon.png");
+
+        // Hiding the tray makes a stale custom path irrelevant.
+        let hidden = LocalConfig {
+            show_tray_icon: false,
+            tray_icon_mode: TrayIconMode::Custom,
+            ..LocalConfig::default()
+        };
+        assert!(hidden.validate().is_ok());
+
+        for mode in [
+            TrayIconMode::Template,
+            TrayIconMode::Dark,
+            TrayIconMode::App,
+        ] {
+            let config = LocalConfig {
+                tray_icon_mode: mode,
+                ..LocalConfig::default()
+            };
+            assert!(
+                config.validate().is_ok(),
+                "mode {mode} should not need a path"
+            );
+        }
     }
 
     #[test]

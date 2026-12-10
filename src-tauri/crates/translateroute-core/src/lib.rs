@@ -24,7 +24,7 @@ use thiserror::Error;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-pub use config::{ConfigError, ConfigStore, LocalConfig, RoutingMode};
+pub use config::{ConfigError, ConfigStore, LocalConfig, RoutingMode, TrayIconMode};
 pub use db::{CacheStats, Db, DbError, EventLog};
 pub use orchestrator::{
     Attempt, Orchestrator, OrchestratorOptions, QuotaSnapshot, TranslationError, TranslationResult,

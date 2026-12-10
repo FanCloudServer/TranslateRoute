@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
 export type RoutingMode = "auto" | "fast";
+export type TrayIconMode = "template" | "dark" | "app" | "custom";
 export type ProviderState = "normal" | "warn" | "blocked";
 export type LogLevel = "ALL" | "INFO" | "WARN" | "ERROR";
 
@@ -92,6 +93,9 @@ export interface Settings {
   cache_ttl_days: number;
   autostart: boolean;
   sync_interval_secs: number;
+  show_tray_icon: boolean;
+  tray_icon_mode: TrayIconMode;
+  custom_tray_icon_path: string;
   data_dir: string;
 }
 
@@ -111,6 +115,9 @@ export interface SettingsUpdate {
   cache_ttl_days: number;
   autostart: boolean;
   sync_interval_secs: number;
+  show_tray_icon: boolean;
+  tray_icon_mode: TrayIconMode;
+  custom_tray_icon_path: string;
   edge_sync_token: SecretUpdate;
   local_api_key: SecretUpdate;
 }
@@ -260,6 +267,9 @@ let demoSettings: Settings = {
   cache_ttl_days: 14,
   autostart: false,
   sync_interval_secs: 60,
+  show_tray_icon: true,
+  tray_icon_mode: "template",
+  custom_tray_icon_path: "",
   data_dir: "~/Library/Application Support/xyz.fancloud.translateroute",
 };
 
@@ -437,6 +447,15 @@ async function demoInvoke<T>(command: string, args?: Record<string, unknown>): P
       if (!next) {
         throw new Error("缺少设置内容");
       }
+      if (next.show_tray_icon && next.tray_icon_mode === "custom") {
+        const path = next.custom_tray_icon_path.trim();
+        if (path === "") {
+          throw new Error("自定义托盘图标路径不能为空");
+        }
+        if (path.includes("\0")) {
+          throw new Error("自定义托盘图标路径不能包含 NUL 字符");
+        }
+      }
       demoSecrets = {
         edge_sync_token:
           applyDemoSecret(demoSecrets.edge_sync_token, next.edge_sync_token) ?? "",
@@ -455,6 +474,9 @@ async function demoInvoke<T>(command: string, args?: Record<string, unknown>): P
         cache_ttl_days: next.cache_ttl_days,
         autostart: next.autostart,
         sync_interval_secs: next.sync_interval_secs,
+        show_tray_icon: next.show_tray_icon,
+        tray_icon_mode: next.tray_icon_mode,
+        custom_tray_icon_path: next.custom_tray_icon_path.trim(),
         data_dir: demoSettings.data_dir,
       };
       return demoRuntimeStatus() as T;

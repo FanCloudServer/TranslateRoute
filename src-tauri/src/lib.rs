@@ -2,14 +2,27 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, State, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use translateroute_core::{
     EventLog, LocalConfig, ProxyRuntime, RoutingMode, RuntimeStatus, SyncOutcome,
-    TranslationResult, UsageSummary,
+    TranslationResult, TrayIconMode, UsageSummary,
 };
+
+const MAIN_TRAY_ID: &str = "main-tray";
+
+/// Monochrome glyph for macOS menu bars / light taskbars.
+const TRAY_ICON_TEMPLATE_BYTES: &[u8] = include_bytes!("../icons/tray-icon.png");
+/// Monochrome glyph tuned for Windows dark taskbars.
+const TRAY_ICON_LIGHT_BYTES: &[u8] = include_bytes!("../icons/tray-icon-light.png");
+/// Full-color application icon for the `app` tray mode.
+const TRAY_ICON_APP_BYTES: &[u8] = include_bytes!("../icons/64x64.png");
+
+/// Upper bound for a user-provided tray icon file.
+const MAX_CUSTOM_TRAY_ICON_BYTES: u64 = 2 * 1024 * 1024;
 
 struct AppRuntime {
     runtime: Arc<ProxyRuntime>,
@@ -38,6 +51,9 @@ struct SettingsView {
     cache_ttl_days: u32,
     autostart: bool,
     sync_interval_secs: u64,
+    show_tray_icon: bool,
+    tray_icon_mode: TrayIconMode,
+    custom_tray_icon_path: String,
     data_dir: String,
 }
 
@@ -101,10 +117,20 @@ struct SettingsUpdate {
     cache_ttl_days: u32,
     autostart: bool,
     sync_interval_secs: u64,
+    #[serde(default = "default_show_tray_icon")]
+    show_tray_icon: bool,
+    #[serde(default)]
+    tray_icon_mode: TrayIconMode,
+    #[serde(default)]
+    custom_tray_icon_path: String,
     #[serde(default)]
     edge_sync_token: SecretUpdate,
     #[serde(default)]
     local_api_key: SecretUpdate,
+}
+
+fn default_show_tray_icon() -> bool {
+    true
 }
 
 /// Show only an existence indicator plus a short tail. Short secrets are
@@ -145,6 +171,9 @@ fn settings_view(config: &LocalConfig, data_dir: &str) -> SettingsView {
         cache_ttl_days: config.cache_ttl_days,
         autostart: config.autostart,
         sync_interval_secs: config.sync_interval_secs,
+        show_tray_icon: config.show_tray_icon,
+        tray_icon_mode: config.tray_icon_mode,
+        custom_tray_icon_path: config.custom_tray_icon_path.clone(),
         data_dir: data_dir.to_string(),
     }
 }
@@ -154,6 +183,10 @@ fn any_error(message: impl std::fmt::Display) -> Box<dyn std::error::Error> {
 }
 
 fn show_main_window(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
@@ -161,10 +194,26 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+fn hide_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let show_tray_icon = app.state::<AppRuntime>().runtime.config().show_tray_icon;
+        let policy = if show_tray_icon {
+            tauri::ActivationPolicy::Accessory
+        } else {
+            tauri::ActivationPolicy::Regular
+        };
+        let _ = app.set_activation_policy(policy);
+    }
+}
+
 fn toggle_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         if window.is_visible().unwrap_or(false) {
-            let _ = window.hide();
+            hide_main_window(app);
         } else {
             show_main_window(app);
         }
@@ -185,18 +234,142 @@ fn spawn_sync(app: &AppHandle) {
     });
 }
 
-fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+/// Resolve the tray image for `mode`, returning the decoded image and whether
+/// it should be drawn as a macOS template (system-recolored) image.
+fn resolve_tray_icon(
+    mode: TrayIconMode,
+    custom_path: &str,
+) -> Result<(Image<'static>, bool), String> {
+    match mode {
+        TrayIconMode::Template => {
+            #[cfg(target_os = "macos")]
+            {
+                let image = Image::from_bytes(TRAY_ICON_TEMPLATE_BYTES)
+                    .map_err(|error| format!("内置托盘图标解码失败：{error}"))?;
+                Ok((image, true))
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let image = Image::from_bytes(TRAY_ICON_LIGHT_BYTES)
+                    .map_err(|error| format!("内置托盘图标解码失败：{error}"))?;
+                Ok((image, false))
+            }
+        }
+        TrayIconMode::Dark => {
+            let image = Image::from_bytes(TRAY_ICON_TEMPLATE_BYTES)
+                .map_err(|error| format!("内置托盘图标解码失败：{error}"))?;
+            Ok((image, false))
+        }
+        TrayIconMode::App => {
+            let image = Image::from_bytes(TRAY_ICON_APP_BYTES)
+                .map_err(|error| format!("应用图标解码失败：{error}"))?;
+            Ok((image, false))
+        }
+        TrayIconMode::Custom => resolve_custom_tray_icon(custom_path),
+    }
+}
+
+fn resolve_custom_tray_icon(custom_path: &str) -> Result<(Image<'static>, bool), String> {
+    let path = custom_path.trim();
+    if path.is_empty() {
+        return Err("自定义托盘图标路径不能为空".to_string());
+    }
+    if path.contains('\0') {
+        return Err("自定义托盘图标路径不能包含 NUL 字符".to_string());
+    }
+    let path = std::path::Path::new(path);
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| format!("无法读取自定义托盘图标 {}：{error}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!("自定义托盘图标路径不是文件：{}", path.display()));
+    }
+    if metadata.len() > MAX_CUSTOM_TRAY_ICON_BYTES {
+        return Err("自定义托盘图标不能超过 2 MB".to_string());
+    }
+    let image = Image::from_path(path).map_err(|error| {
+        format!(
+            "自定义托盘图标无法解码（仅支持 PNG / ICO）：{}：{error}",
+            path.display()
+        )
+    })?;
+    Ok((image, false))
+}
+
+/// Push an already resolved tray icon (and visibility) to the live tray without
+/// recreating it, so the settings change is visible immediately.
+fn apply_tray_settings(app: &AppHandle, resolved: Option<(Image<'static>, bool)>, visible: bool) {
+    let Some(tray) = app.tray_by_id(MAIN_TRAY_ID) else {
+        tracing::warn!("tray icon '{}' is not available", MAIN_TRAY_ID);
+        return;
+    };
+    if let Some((image, is_template)) = resolved {
+        #[cfg(target_os = "macos")]
+        {
+            // `set_icon_templated` sets icon + template flag atomically (no flicker).
+            let result = if is_template {
+                tray.set_icon_templated(Some(image))
+            } else {
+                tray.set_icon(Some(image))
+            };
+            if let Err(error) = result {
+                tracing::warn!(%error, "failed to update tray icon");
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = is_template;
+            if let Err(error) = tray.set_icon(Some(image)) {
+                tracing::warn!(%error, "failed to update tray icon");
+            }
+        }
+    }
+    if let Err(error) = tray.set_visible(visible) {
+        tracing::warn!(%error, "failed to update tray visibility");
+    }
+    #[cfg(target_os = "macos")]
+    if !visible {
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    }
+}
+
+fn build_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let config = app.state::<AppRuntime>().runtime.config();
     let open_item = MenuItem::with_id(app, "open", "打开面板", true, None::<&str>)?;
     let sync_item = MenuItem::with_id(app, "sync", "立即同步", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open_item, &sync_item, &quit_item])?;
-    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png"))?;
 
-    TrayIconBuilder::with_id("main-tray")
-        .icon(icon)
+    let (icon, is_template) =
+        match resolve_tray_icon(config.tray_icon_mode, &config.custom_tray_icon_path) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    mode = %config.tray_icon_mode,
+                    "failed to load configured tray icon; falling back to the template icon"
+                );
+                resolve_tray_icon(TrayIconMode::Template, "").map_err(any_error)?
+            }
+        };
+
+    let builder = TrayIconBuilder::with_id(MAIN_TRAY_ID)
         .tooltip("TranslateRoute")
         .menu(&menu)
-        .show_menu_on_left_click(false)
+        .show_menu_on_left_click(false);
+
+    #[cfg(target_os = "macos")]
+    let builder = if is_template {
+        builder.icon_templated(icon)
+    } else {
+        builder.icon(icon)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let builder = {
+        let _ = is_template;
+        builder.icon(icon)
+    };
+
+    let tray = builder
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => show_main_window(app),
             "sync" => spawn_sync(app),
@@ -223,6 +396,10 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             }
         })
         .build(app)?;
+
+    // Keep the tray around with a stable id; later settings changes toggle
+    // visibility through `app.tray_by_id(MAIN_TRAY_ID)`.
+    tray.set_visible(config.show_tray_icon)?;
 
     Ok(())
 }
@@ -276,7 +453,29 @@ async fn save_settings(
         cache_ttl_days: config.cache_ttl_days,
         autostart: config.autostart,
         sync_interval_secs: config.sync_interval_secs,
+        show_tray_icon: config.show_tray_icon,
+        tray_icon_mode: config.tray_icon_mode,
+        custom_tray_icon_path: config.custom_tray_icon_path,
     };
+
+    // Resolve the requested tray icon *before* persisting so a bad custom path
+    // fails the save instead of leaving an unusable config behind.
+    let resolved_tray_icon =
+        match resolve_tray_icon(updated.tray_icon_mode, &updated.custom_tray_icon_path) {
+            Ok(resolved) => Some(resolved),
+            Err(error) => {
+                if updated.show_tray_icon && updated.tray_icon_mode == TrayIconMode::Custom {
+                    return Err(format!("自定义托盘图标无效：{error}"));
+                }
+                tracing::warn!(
+                    %error,
+                    mode = %updated.tray_icon_mode,
+                    "custom tray icon could not be loaded; keeping the current tray icon"
+                );
+                None
+            }
+        };
+
     let mut status = match state.runtime.update_config(updated).await {
         Ok(status) => status,
         Err(error) => {
@@ -316,6 +515,8 @@ async fn save_settings(
     if let Err(error) = autostart_result {
         tracing::warn!(error = %error, "failed to update autostart registration");
     }
+
+    apply_tray_settings(&app, resolved_tray_icon, updated.show_tray_icon);
 
     if endpoint_changed && updated.sync_endpoint().is_some() {
         let runtime = state.runtime.clone();
@@ -423,10 +624,37 @@ pub fn run() {
                 let window_for_event = window.clone();
                 window.on_window_event(move |event| {
                     if let WindowEvent::CloseRequested { api, .. } = event {
-                        let state = window_for_event.app_handle().state::<AppRuntime>();
-                        if !state.quitting.load(Ordering::SeqCst) {
+                        let app_handle = window_for_event.app_handle();
+                        let state = app_handle.state::<AppRuntime>();
+                        if state.quitting.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        if state.runtime.config().show_tray_icon {
+                            // Minimize to the tray (and hide the macOS Dock icon);
+                            // quitting goes through the tray menu.
                             api.prevent_close();
-                            let _ = window_for_event.hide();
+                            hide_main_window(app_handle);
+                        } else {
+                            // Without a tray icon a hidden window would strand an
+                            // invisible background proxy on Linux/Windows, so
+                            // closing there shuts the app down gracefully.
+                            // macOS keeps the Dock icon so clicking it reopens the window.
+                            #[cfg(target_os = "macos")]
+                            {
+                                api.prevent_close();
+                                hide_main_window(app_handle);
+                            }
+                            #[cfg(not(target_os = "macos"))]
+                            {
+                                api.prevent_close();
+                                state.quitting.store(true, Ordering::SeqCst);
+                                let runtime = state.runtime.clone();
+                                let app_handle = app_handle.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    runtime.stop().await;
+                                    app_handle.exit(0);
+                                });
+                            }
                         }
                     }
                 });
@@ -443,8 +671,16 @@ pub fn run() {
             get_logs,
             quick_translate
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running TranslateRoute");
+        .build(tauri::generate_context!())
+        .expect("error while building TranslateRoute")
+        .run(|_app_handle, _event| {
+            // macOS keeps running without a tray icon; the Dock icon reopens
+            // the (hidden) main window.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                show_main_window(_app_handle);
+            }
+        });
 }
 
 #[cfg(test)]
@@ -486,6 +722,56 @@ mod tests {
             mask_secret("tr-sync-1234567890").as_deref(),
             Some("••••7890")
         );
+    }
+
+    #[test]
+    fn settings_view_exposes_tray_settings() {
+        let config = LocalConfig {
+            show_tray_icon: false,
+            tray_icon_mode: TrayIconMode::Dark,
+            custom_tray_icon_path: "/tmp/custom-tray.png".to_string(),
+            ..LocalConfig::default()
+        };
+        let view = settings_view(&config, "/tmp");
+        assert!(!view.show_tray_icon);
+        assert_eq!(view.tray_icon_mode, TrayIconMode::Dark);
+        assert_eq!(view.custom_tray_icon_path, "/tmp/custom-tray.png");
+
+        let rendered = serde_json::to_string(&view).unwrap();
+        assert!(rendered.contains("\"show_tray_icon\":false"));
+        assert!(rendered.contains("\"tray_icon_mode\":\"dark\""));
+    }
+
+    #[test]
+    fn builtin_tray_modes_resolve() {
+        let (_, template_is_template) = resolve_tray_icon(TrayIconMode::Template, "").unwrap();
+        #[cfg(target_os = "macos")]
+        assert!(template_is_template);
+        #[cfg(not(target_os = "macos"))]
+        assert!(!template_is_template);
+        assert!(!resolve_tray_icon(TrayIconMode::Dark, "").unwrap().1);
+        assert!(!resolve_tray_icon(TrayIconMode::App, "").unwrap().1);
+    }
+
+    #[test]
+    fn custom_tray_icon_requires_a_readable_png_or_ico() {
+        assert!(resolve_tray_icon(TrayIconMode::Custom, "   ").is_err());
+        assert!(resolve_tray_icon(TrayIconMode::Custom, "").is_err());
+        assert!(resolve_tray_icon(TrayIconMode::Custom, "/definitely/missing/tray.png").is_err());
+
+        let path = std::env::temp_dir().join(format!(
+            "translateroute-tray-test-{}-{}.png",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&path, TRAY_ICON_TEMPLATE_BYTES).unwrap();
+        let resolved = resolve_tray_icon(TrayIconMode::Custom, &path.display().to_string());
+        let _ = std::fs::remove_file(&path);
+        assert!(resolved.is_ok(), "custom PNG should decode");
+        assert!(!resolved.unwrap().1);
     }
 
     #[test]

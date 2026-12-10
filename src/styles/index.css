@@ -520,6 +520,76 @@ select:focus-visible,
   color: var(--panel);
 }
 
+.segmented button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.tray-settings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.tray-preview {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.tray-chip {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 5px 4px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--panel-alt);
+  color: var(--ink-muted);
+  font-size: 9px;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  transition: border-color 0.12s ease, color 0.12s ease;
+}
+
+.tray-chip.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.tray-chip-art {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 22px;
+  border-radius: 2px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--ink-muted);
+}
+
+.tray-chip-art-dark {
+  background: #111827;
+  border-color: #111827;
+  color: #f8fafc;
+}
+
+.tray-chip-art-light {
+  background: #f8fafc;
+  border-color: #e2e8f0;
+  color: #0f172a;
+}
+
+.tray-chip-art-app {
+  background: #141824;
+  border-color: #141824;
+  color: #f8fafc;
+}
+
 .badge {
   display: inline-flex;
   align-items: center;
