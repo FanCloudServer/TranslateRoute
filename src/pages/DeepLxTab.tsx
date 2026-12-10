@@ -24,9 +24,7 @@ function formatDate(value: string | null): string {
 }
 
 function NodeState({ node }: { node: DeepLxPanelView["config"]["nodes"][number] }) {
-  const cooling = Boolean(node.cooldown_until && new Date(node.cooldown_until).getTime() > Date.now());
   if (!node.enabled) return <span className="badge">已禁用</span>;
-  if (cooling) return <span className="badge badge-warn">冷却中</span>;
   if (node.last_error && node.consecutive_failures > 0) return <span className="badge badge-warn">最近失败</span>;
   if (node.success_count > 0) return <span className="badge badge-ok">正常</span>;
   return <span className="badge badge-accent">待测速</span>;
@@ -37,6 +35,7 @@ export default function DeepLxTab({ notify }: DeepLxTabProps) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [togglingDlx, setTogglingDlx] = useState(false);
   const [sourceText, setSourceText] = useState("Hello, world!");
   const [sourceLang, setSourceLang] = useState("auto");
   const [targetLang, setTargetLang] = useState("ZH");
@@ -107,11 +106,22 @@ export default function DeepLxTab({ notify }: DeepLxTabProps) {
     }
   };
 
+  const toggleBuiltinDlx = async () => {
+    setTogglingDlx(true);
+    try {
+      await api.setBuiltinDlx(!view?.builtin_dlx.enabled);
+      await refresh(true);
+      notify("内置 DLX 设置已保存");
+    } catch (err) {
+      notify("内置 DLX 设置失败：" + errorText(err));
+    } finally {
+      setTogglingDlx(false);
+    }
+  };
+  const builtin = view?.builtin_dlx;
   const config = view?.config;
   const enabledNodes = config?.nodes.filter((node) => node.enabled).length ?? 0;
-  const availableNodes = config?.nodes.filter((node) =>
-    node.enabled && !(node.cooldown_until && new Date(node.cooldown_until).getTime() > Date.now()),
-  ).length ?? 0;
+  const availableNodes = enabledNodes;
 
   if (loading && !view) {
     return <div className="stack"><div className="panel"><div className="panel-body muted">正在读取 DeepLX 状态…</div></div></div>;
@@ -144,8 +154,8 @@ export default function DeepLxTab({ notify }: DeepLxTabProps) {
         <div className="panel-body">
           <div className="grid-3 deeplx-metrics">
             <div><span className="stat-label">已启用节点</span><strong className="stat-value">{enabledNodes}</strong><span className="stat-note">配置版本 {config?.revision ?? 0}</span></div>
-            <div><span className="stat-label">当前可尝试</span><strong className="stat-value">{availableNodes}</strong><span className="stat-note">冷却结束后自动恢复</span></div>
-            <div><span className="stat-label">最大失败切换</span><strong className="stat-value">{config?.max_attempts ?? 0}</strong><span className="stat-note">每次请求最多尝试的节点数</span></div>
+            <div><span className="stat-label">参与调度节点</span><strong className="stat-value">{availableNodes}</strong><span className="stat-note">失败节点下次请求仍会重新尝试</span></div>
+            <div><span className="stat-label">失败自动重试</span><strong className="stat-value">1 次</strong><span className="stat-note">节点池尝试失败后，再重试可恢复的节点</span></div>
           </div>
           <div className="deeplx-endpoint">
             <div>
@@ -161,22 +171,40 @@ export default function DeepLxTab({ notify }: DeepLxTabProps) {
             <ShieldCheck size={14} />
             {view?.sync_configured
               ? "已配置云端同步：节点、Token 和调度参数由管理后台统一维护，桌面端自动拉取。"
-              : "尚未配置云端同步：请先在「设置」中填写 ARM 服务地址和同步 Token。"}
+              : "尚未配置云端同步；可独立启用内置 DLX，远程节点仍需配置 ARM 服务。"}
           </div>
         </div>
       </section>
 
       <section className="panel">
         <div className="panel-head">
+          <span className="panel-title"><Activity size={13} /> 内置 DLX 服务</span>
+          <button type="button" className="btn btn-sm" disabled={togglingDlx || !builtin} onClick={() => void toggleBuiltinDlx()}>
+            {builtin?.enabled ? "停用" : "启用"}
+          </button>
+        </div>
+        <div className="panel-body stack">
+          <div className="inline-actions">
+            <span className={builtin?.state === "running" ? "badge badge-ok" : "badge"}>
+              {builtin?.state === "running" ? "进程运行中" : builtin?.state === "starting" ? "启动中" : builtin?.state === "retrying" ? "启动失败，等待重试" : "已停止"}
+            </span>
+            <span className="muted">版本：{builtin?.version.slice(0, 8) ?? "—"}</span>
+          </div>
+          <p className="muted">仅本机保存启用状态；就绪后自动加入节点池，无需云端配置。使用上游在线翻译，不是离线模型。单次最多 1500 UTF-16 单元；不兼容请求跳过此节点。进程运行不代表上游可用，请使用下方翻译测试。</p>
+        </div>
+      </section>
+
+      <section className="panel">
+        <div className="panel-head">
           <span className="panel-title"><Zap size={13} /> 节点调度状态</span>
-          <span className="muted">优先选择平均延迟最低的节点，失败后冷却并切换</span>
+          <span className="muted">优先选择平均延迟较低的节点，失败后立即切换；全部失败时自动重试一次</span>
         </div>
         <div className="panel-body">
           {!config?.nodes.length ? (
             <div className="empty-state">
               <CircleAlert size={18} />
               <strong>尚未配置 DeepLX 节点</strong>
-              <span>请到服务器管理后台的「翻译代理」页面添加节点并启用服务，然后点击「从云端同步」。</span>
+              <span>启用内置 DLX，或在服务器管理后台添加远程节点后同步。</span>
             </div>
           ) : (
             <div className="table-wrap">
@@ -191,7 +219,7 @@ export default function DeepLxTab({ notify }: DeepLxTabProps) {
                       <td className="num">{node.success_count} / {node.failure_count}</td>
                       <td>{node.token_configured ? <span className="badge badge-ok">已配置</span> : <span className="muted">无</span>}</td>
                       <td className="muted">{formatDate(node.last_success_at)}</td>
-                      <td className="muted">{node.cooldown_until ? "冷却至 " + formatDate(node.cooldown_until) : (node.last_error || "—")}</td>
+                      <td className="muted">{node.last_error || "—"}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -200,7 +228,7 @@ export default function DeepLxTab({ notify }: DeepLxTabProps) {
           )}
           <div className="deeplx-policy">
             <span>超时：{config?.timeout_ms ?? 0} ms</span>
-            <span>失败冷却：{config?.cooldown_secs ?? 0} 秒</span>
+            <span>自动重试：1 次</span>
             <span>节点总数：{config?.nodes.length ?? 0}</span>
           </div>
         </div>
@@ -255,7 +283,7 @@ export default function DeepLxTab({ notify }: DeepLxTabProps) {
 
       <div className="deeplx-footer-note">
         <CheckCircle2 size={13} />
-        节点配置和 Token 由云端管理后台维护；此处展示本机同步结果与实际运行统计。
+        远程节点配置由云端管理；内置 DLX 由本机管理，此处展示实际运行统计。
       </div>
     </div>
   );

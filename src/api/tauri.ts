@@ -173,6 +173,7 @@ export interface DeepLxStatusView {
 
 export interface DeepLxPanelView {
   config: DeepLxStatusView;
+  builtin_dlx: { enabled: boolean; state: string; version: string };
   local_endpoint: string;
   sync_configured: boolean;
 }
@@ -229,6 +230,7 @@ const isoAgo = (seconds: number) => new Date(now - seconds * 1000).toISOString()
 
 
 const demoDeepLx: DeepLxPanelView = {
+  builtin_dlx: { enabled: false, state: "stopped", version: "demo" },
   config: {
     enabled: true,
     timeout_ms: 8000,
@@ -607,6 +609,10 @@ async function demoInvoke<T>(command: string, args?: Record<string, unknown>): P
     case "clear_cache":
       demoCache = { entries: 0, total_hits: 0, saved_chars: 0 };
       return 1842 as T;
+    case "set_builtin_dlx":
+      demoDeepLx.builtin_dlx.enabled = Boolean(args?.enabled);
+      demoDeepLx.builtin_dlx.state = args?.enabled ? "running" : "stopped";
+      return undefined as T;
     case "get_deeplx_status":
       return JSON.parse(JSON.stringify(demoDeepLx)) as T;
     case "test_deeplx":
@@ -675,6 +681,7 @@ export const api = {
   triggerSync: () => invokeCommand<SyncOutcome>("trigger_sync"),
   clearCache: () => invokeCommand<number>("clear_cache"),
   getDeepLxStatus: () => invokeCommand<DeepLxPanelView>("get_deeplx_status"),
+  setBuiltinDlx: (enabled: boolean) => invokeCommand<void>("set_builtin_dlx", { enabled }),
   testDeepLx: (text: string, sourceLang = "auto", targetLang = "ZH") =>
     invokeCommand<DeepLxTranslation>("test_deeplx", {
       text,

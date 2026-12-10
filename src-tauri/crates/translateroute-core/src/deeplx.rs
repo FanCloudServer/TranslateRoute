@@ -1,4 +1,4 @@
-//! DeepLX multi-node aggregation, failover, cooldown, and latency tracking.
+//! DeepLX multi-node aggregation, failover, automatic retry, and latency tracking.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -14,8 +14,11 @@ use serde_json::{json, Value};
 use url::Url;
 
 const MAX_NODES: usize = 8;
+pub const BUILTIN_DLX_ID: &str = "builtin-dlx";
+const DLX_MAX_UTF16: usize = 1500;
 const MAX_TEXT_CHARS: usize = 200_000;
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+const DEFAULT_RETRIES: usize = 1;
 
 fn default_true() -> bool { true }
 fn default_timeout_ms() -> u64 { 8_000 }
@@ -63,7 +66,9 @@ pub struct DeepLxConfig {
     pub enabled: bool,
     pub nodes: Vec<DeepLxNode>,
     pub timeout_ms: u64,
+    /// Legacy field retained for sync compatibility; node cooldown is no longer used.
     pub cooldown_secs: u64,
+    /// Legacy field retained for sync compatibility; all enabled nodes are always tried.
     pub max_attempts: usize,
 }
 
@@ -87,15 +92,9 @@ impl DeepLxConfig {
         if !(1_000..=60_000).contains(&self.timeout_ms) {
             return Err("DeepLX timeout_ms 必须在 1000–60000 之间".to_string());
         }
-        if !(5..=3_600).contains(&self.cooldown_secs) {
-            return Err("DeepLX cooldown_secs 必须在 5–3600 之间".to_string());
-        }
-        if !(1..=MAX_NODES).contains(&self.max_attempts) {
-            return Err(format!("DeepLX max_attempts 必须在 1–{MAX_NODES} 之间"));
-        }
         let mut ids = std::collections::HashSet::new();
         for (index, node) in self.nodes.iter().enumerate() {
-            if node.id.is_empty()
+            if node.id == BUILTIN_DLX_ID || node.id.is_empty()
                 || node.id.len() > 64
                 || !node.id.bytes().all(|byte| {
                     byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-')
@@ -158,6 +157,7 @@ pub struct DeepLxNodeStatus {
     pub failure_count: u64,
     pub consecutive_failures: u32,
     pub in_flight: u32,
+    /// Always None; retained for response compatibility with older clients.
     pub cooldown_until: Option<String>,
     pub last_success_at: Option<String>,
     pub last_error: Option<String>,
@@ -187,7 +187,6 @@ struct NodeStats {
     failure_count: u64,
     consecutive_failures: u32,
     in_flight: u32,
-    cooldown_until: Option<DateTime<Utc>>,
     last_success_at: Option<DateTime<Utc>>,
     last_error: Option<String>,
 }
@@ -198,9 +197,7 @@ pub enum DeepLxError {
     Disabled,
     #[error("没有启用的 DeepLX 节点")]
     NoNodes,
-    #[error("所有 DeepLX 节点均处于冷却中，请在 {retry_after_secs} 秒后重试")]
-    CoolingDown { retry_after_secs: u64 },
-    #[error("所有 DeepLX 节点均失败（已尝试 {attempted} 个节点）")]
+    #[error("所有 DeepLX 节点均失败（已发起 {attempted} 次请求）")]
     Unavailable { attempted: usize },
     #[error("{0}")]
     InvalidRequest(String),
@@ -210,7 +207,7 @@ impl DeepLxError {
     pub fn status_code(&self) -> u16 {
         match self {
             Self::InvalidRequest(_) => 400,
-            Self::CoolingDown { .. } | Self::Disabled | Self::NoNodes => 503,
+            Self::Disabled | Self::NoNodes => 503,
             Self::Unavailable { .. } => 502,
         }
     }
@@ -219,15 +216,25 @@ impl DeepLxError {
         match self {
             Self::Disabled => "deeplx_disabled",
             Self::NoNodes => "deeplx_no_nodes",
-            Self::CoolingDown { .. } => "deeplx_nodes_cooling_down",
             Self::Unavailable { .. } => "deeplx_upstream_unavailable",
             Self::InvalidRequest(_) => "invalid_request",
         }
+    }
+
+    pub fn details(&self) -> Value {
+        let mut details = json!({ "code": self.code() });
+        if let Self::Unavailable { attempted } = self {
+            details["attempted"] = json!(attempted);
+            details["automatic_retries"] = json!(DEFAULT_RETRIES);
+        }
+        details
     }
 }
 
 pub struct DeepLxManager {
     config: RwLock<DeepLxConfig>,
+    builtin: RwLock<Option<DeepLxNode>>,
+    local_http: reqwest::Client,
     revision: RwLock<i64>,
     stats: Mutex<HashMap<String, NodeStats>>,
     http: reqwest::Client,
@@ -258,6 +265,9 @@ impl DeepLxManager {
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             config: RwLock::new(DeepLxConfig::default()),
+            builtin: RwLock::new(None),
+            local_http: reqwest::Client::builder().no_proxy().redirect(Policy::none())
+                .connect_timeout(Duration::from_secs(2)).build().expect("loopback HTTP client"),
             revision: RwLock::new(0),
             stats: Mutex::new(HashMap::new()),
             http,
@@ -265,7 +275,27 @@ impl DeepLxManager {
     }
 
     pub fn config(&self) -> DeepLxConfig {
-        self.config.read().expect("DeepLX config").clone()
+        // Local process state is never persisted to the synced configuration.
+        let mut config = self.config.read().expect("DeepLX config").clone();
+        if let Some(node) = self.builtin.read().expect("builtin DLX").as_ref() {
+            if !config.enabled {
+                for remote in &mut config.nodes { remote.enabled = false; }
+            }
+            config.nodes.push(node.clone());
+            config.enabled = true;
+        }
+        config
+    }
+
+    pub fn set_builtin(&self, endpoint: Option<(u16, String)>) {
+        let next = endpoint.map(|(port, token)| DeepLxNode {
+            id: BUILTIN_DLX_ID.to_string(), name: "内置 DLX".to_string(),
+            url: format!("http://127.0.0.1:{port}/translate"), enabled: true, token,
+        });
+        let mut builtin = self.builtin.write().expect("builtin DLX");
+        if *builtin == next { return; }
+        *builtin = next;
+        self.stats.lock().expect("DeepLX stats").remove(BUILTIN_DLX_ID);
     }
 
     pub fn revision(&self) -> i64 {
@@ -281,6 +311,7 @@ impl DeepLxManager {
         let previous = current_config.clone();
         let mut stats = self.stats.lock().expect("DeepLX stats");
         stats.retain(|id, _| {
+            if id == BUILTIN_DLX_ID { return true; }
             let old = previous.nodes.iter().find(|node| node.id == *id);
             let next = config.nodes.iter().find(|node| node.id == *id);
             matches!((old, next), (Some(a), Some(b)) if a.url == b.url)
@@ -305,13 +336,13 @@ impl DeepLxManager {
                 url: node.url.clone(),
                 enabled: node.enabled,
                 token_configured: !node.token.is_empty(),
-                token_masked: mask_secret(&node.token),
+                token_masked: if node.id == BUILTIN_DLX_ID { None } else { mask_secret(&node.token) },
                 avg_latency_ms: stat.avg_latency_ms,
                 success_count: stat.success_count,
                 failure_count: stat.failure_count,
                 consecutive_failures: stat.consecutive_failures,
                 in_flight: stat.in_flight,
-                cooldown_until: stat.cooldown_until.map(crate::db::iso),
+                cooldown_until: None,
                 last_success_at: stat.last_success_at.map(crate::db::iso),
                 last_error: stat.last_error,
             }
@@ -355,7 +386,7 @@ impl DeepLxManager {
             return Err(DeepLxError::InvalidRequest("source_lang 必须是字符串".to_string()));
         }
 
-        let config = self.config();
+        let mut config = self.config();
         if !config.enabled {
             return Err(DeepLxError::Disabled);
         }
@@ -363,53 +394,65 @@ impl DeepLxManager {
             return Err(DeepLxError::NoNodes);
         }
 
-        let now = Utc::now();
+        // Capability mismatch is not a health failure.
+        config.nodes.retain(|node| node.id != BUILTIN_DLX_ID || builtin_compatible(&payload));
+        if !config.nodes.iter().any(|node| node.enabled) {
+            return Err(DeepLxError::InvalidRequest("没有支持此语言、文本长度或标签模式的节点".to_string()));
+        }
         let candidates = {
             let stats = self.stats.lock().expect("DeepLX stats");
             let mut ready: Vec<(usize, DeepLxNode, Option<u64>)> = config.nodes.iter()
                 .enumerate()
                 .filter(|(_, node)| node.enabled)
-                .map(|(index, node)| (index, node.clone()))
-                .filter_map(|(index, node)| {
-                    let stat = stats.get(&node.id).cloned().unwrap_or_default();
-                    if stat.cooldown_until.as_ref().is_some_and(|until| until > &now) {
-                        None
-                    } else {
-                        Some((index, node, stat.avg_latency_ms))
-                    }
+                .map(|(index, node)| {
+                    let latency = stats.get(&node.id).and_then(|stat| stat.avg_latency_ms);
+                    (index, node.clone(), latency)
                 })
                 .collect();
             ready.sort_by_key(|(index, _, latency)| (latency.is_some(), latency.unwrap_or(u64::MAX), *index));
             ready.into_iter().map(|(_, node, _)| node).collect::<Vec<_>>()
         };
         if candidates.is_empty() {
-            let retry_after_secs = {
-                let stats = self.stats.lock().expect("DeepLX stats");
-                enabled_nodes_retry_after(&config, &stats, now)
-            };
-            return Err(DeepLxError::CoolingDown { retry_after_secs });
+            return Err(DeepLxError::NoNodes);
         }
 
         let mut attempted = 0usize;
-        for node in candidates.into_iter().take(config.max_attempts) {
-            attempted += 1;
-            self.mark_in_flight(&node.id, 1);
-            let started = Instant::now();
-            let result = self.request_node(&node, &payload, config.timeout_ms).await;
-            let latency_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
-            match result {
-                Ok(response) => {
-                    self.record_success(&node, latency_ms);
-                    return Ok(DeepLxTranslation {
-                        response,
-                        node_id: node.id,
-                        latency_ms,
-                    });
-                }
-                Err(code) => {
-                    self.record_failure(&node, &code, config.cooldown_secs);
+        let mut pending_retry = candidates;
+        for retry_round in 0..=DEFAULT_RETRIES {
+            let mut retry_candidates = Vec::new();
+            for node in pending_retry {
+                attempted += 1;
+                self.mark_in_flight(&node.id, 1);
+                let started = Instant::now();
+                let result = self.request_node(&node, &payload, config.timeout_ms).await;
+                let latency_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                match result {
+                    Ok(response) => {
+                        self.record_success(&node, latency_ms);
+                        return Ok(DeepLxTranslation {
+                            response,
+                            node_id: node.id,
+                            latency_ms,
+                        });
+                    }
+                    Err(code) => {
+                        if matches!(code.as_str(), "http_400" | "http_413" | "http_415" | "http_422" |
+                            "upstream_code_400" | "upstream_code_413" | "upstream_code_415" | "upstream_code_422") {
+                            // A client-side request error will not improve by retrying this node.
+                            self.mark_in_flight(&node.id, -1);
+                        } else {
+                            self.record_failure(&node, &code);
+                            retry_candidates.push(node);
+                        }
+                    }
                 }
             }
+            if retry_round == DEFAULT_RETRIES || retry_candidates.is_empty() {
+                break;
+            }
+            // Retry only nodes that failed transiently. Every enabled node is still
+            // considered on the next incoming translation request, regardless of prior failures.
+            pending_retry = retry_candidates;
         }
         Err(DeepLxError::Unavailable { attempted })
     }
@@ -421,7 +464,8 @@ impl DeepLxManager {
         timeout_ms: u64,
     ) -> Result<Value, String> {
         let endpoint = node_endpoint(node)?;
-        let mut request = self.http.post(endpoint)
+        let client = if node.id == BUILTIN_DLX_ID { &self.local_http } else { &self.http };
+        let mut request = client.post(endpoint)
             .timeout(Duration::from_millis(timeout_ms))
             .json(payload);
         if !node.url.contains("{{apiKey}}") && !node.token.is_empty() {
@@ -454,19 +498,21 @@ impl DeepLxManager {
         let response_code = value.get("code").and_then(Value::as_i64).or_else(|| {
             value.get("code").and_then(Value::as_str).and_then(|code| code.parse().ok())
         });
+        if value.get("code").is_some() && response_code.is_none() {
+            return Err("invalid_response_code".to_string());
+        }
         if let Some(code) = response_code {
             if code != 200 {
                 return Err(format!("upstream_code_{code}"));
             }
         }
         let translated = value.get("data").and_then(Value::as_str)
-            .filter(|text| !text.is_empty());
+            .filter(|text| !text.trim().is_empty());
         if translated.is_none() {
             return Err("missing_translation_data".to_string());
         }
-        if value.get("code").is_none() {
-            value["code"] = json!(200);
-        }
+        // FluentRead strictly compares the numeric code to 200.
+        value["code"] = json!(200);
         Ok(value)
     }
 
@@ -491,7 +537,6 @@ impl DeepLxManager {
         stat.in_flight = stat.in_flight.saturating_sub(1);
         stat.success_count = stat.success_count.saturating_add(1);
         stat.consecutive_failures = 0;
-        stat.cooldown_until = None;
         stat.last_error = None;
         stat.last_success_at = Some(Utc::now());
         stat.avg_latency_ms = Some(match stat.avg_latency_ms {
@@ -500,7 +545,7 @@ impl DeepLxManager {
         });
     }
 
-    fn record_failure(&self, node: &DeepLxNode, code: &str, cooldown_secs: u64) {
+    fn record_failure(&self, node: &DeepLxNode, code: &str) {
         let current = self.config();
         if !current.nodes.iter().any(|item| item.id == node.id && item.url == node.url) {
             self.mark_in_flight(&node.id, -1);
@@ -511,22 +556,24 @@ impl DeepLxManager {
         stat.in_flight = stat.in_flight.saturating_sub(1);
         stat.failure_count = stat.failure_count.saturating_add(1);
         stat.consecutive_failures = stat.consecutive_failures.saturating_add(1);
-        stat.cooldown_until = Some(Utc::now() + chrono::Duration::seconds(cooldown_secs as i64));
         stat.last_error = Some(code.to_string());
     }
 }
 
-fn enabled_nodes_retry_after(
-    config: &DeepLxConfig,
-    stats: &HashMap<String, NodeStats>,
-    now: DateTime<Utc>,
-) -> u64 {
-    config.nodes.iter()
-        .filter(|node| node.enabled)
-        .filter_map(|node| stats.get(&node.id).and_then(|stat| stat.cooldown_until.as_ref()))
-        .map(|until| until.signed_duration_since(now).num_seconds().max(1) as u64)
-        .min()
-        .unwrap_or(config.cooldown_secs)
+// Capabilities of the pinned DLX /translate implementation.
+fn builtin_compatible(payload: &Value) -> bool {
+    let text = payload.get("text").and_then(Value::as_str).unwrap_or_default();
+    if text.encode_utf16().count() > DLX_MAX_UTF16 { return false; }
+    // Upstream does not guarantee requested HTML/XML tag preservation.
+    if payload.get("tag_handling").is_some_and(|v| v.as_str() != Some("")) { return false; }
+    let supported = |lang: &str| matches!(lang.to_ascii_uppercase().as_str(),
+        "AR" | "BG" | "CS" | "DA" | "DE" | "DE-CH" | "EL" | "EN" | "EN-GB" | "EN-US" |
+        "ES" | "ES-419" | "ET" | "FI" | "FR" | "FR-CA" | "HE" | "HU" | "ID" | "IT" |
+        "JA" | "KO" | "LT" | "LV" | "NB" | "NL" | "PL" | "PT" | "PT-BR" | "PT-PT" |
+        "RO" | "RU" | "SK" | "SL" | "SV" | "TR" | "UK" | "VI" | "ZH" | "ZH-HANS" | "ZH-HANT");
+    let source = payload.get("source_lang").and_then(Value::as_str).unwrap_or_default();
+    let target = payload.get("target_lang").and_then(Value::as_str).unwrap_or_default();
+    (source.is_empty() || source.eq_ignore_ascii_case("auto") || supported(source)) && supported(target)
 }
 
 fn node_endpoint(node: &DeepLxNode) -> Result<Url, String> {
@@ -600,7 +647,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_node_cools_down_and_fails_over_to_next_node() {
+    async fn failed_node_is_retried_on_next_request_and_fails_over() {
         let bad = mock_node(StatusCode::SERVICE_UNAVAILABLE, json!({"message": "down"})).await;
         let good = mock_node(StatusCode::OK, json!({"code": 200, "data": "Hello"})).await;
         let manager = DeepLxManager::new();
@@ -609,16 +656,65 @@ mod tests {
             nodes: vec![node("bad", bad), node("good", good)],
             timeout_ms: 2_000,
             cooldown_secs: 30,
-            max_attempts: 2,
+            // Legacy cap is ignored: all enabled nodes are tried in each pass.
+            max_attempts: 1,
         }, 1).unwrap();
 
-        let result = manager.translate_text("你好", "auto", "EN").await.unwrap();
-        assert_eq!(result.node_id, "good");
-        assert_eq!(result.response["data"], "Hello");
+        let first = manager.translate_text("你好", "auto", "EN").await.unwrap();
+        assert_eq!(first.node_id, "good");
+        assert_eq!(first.response["data"], "Hello");
+        let second = manager.translate_text("你好", "auto", "EN").await.unwrap();
+        assert_eq!(second.node_id, "good");
+
+        let status = manager.status();
+        assert_eq!(status.nodes[0].failure_count, 2);
+        assert_eq!(status.nodes[0].cooldown_until, None);
+        assert_eq!(status.nodes[1].success_count, 2);
+    }
+
+    #[tokio::test]
+    async fn single_node_gets_one_automatic_retry_then_is_tried_again_next_request() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let route_calls = calls.clone();
+        let app = Router::new().route("/translate", post(move || {
+            let attempt = route_calls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if attempt == 0 {
+                    (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"message": "temporary"})))
+                } else {
+                    (StatusCode::OK, Json(json!({"code": 200, "data": "Hello"})))
+                }
+            }
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let manager = DeepLxManager::new();
+        manager.apply_config(DeepLxConfig {
+            enabled: true,
+            nodes: vec![node("only", format!("http://{address}/translate"))],
+            timeout_ms: 2_000,
+            ..DeepLxConfig::default()
+        }, 1).unwrap();
+
+        let first = manager.translate_text("你好", "auto", "EN").await.unwrap();
+        assert_eq!(first.response["data"], "Hello");
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "first failure must trigger exactly one retry");
+
+        let second = manager.translate_text("你好", "auto", "EN").await.unwrap();
+        assert_eq!(second.response["data"], "Hello");
+        assert_eq!(calls.load(Ordering::SeqCst), 3, "a previous failure must not block the next request");
+
         let status = manager.status();
         assert_eq!(status.nodes[0].failure_count, 1);
-        assert!(status.nodes[0].cooldown_until.is_some());
-        assert_eq!(status.nodes[1].success_count, 1);
+        assert_eq!(status.nodes[0].success_count, 2);
+        assert_eq!(status.nodes[0].consecutive_failures, 0);
+        assert_eq!(status.nodes[0].cooldown_until, None);
     }
 
     #[tokio::test]
@@ -642,6 +738,37 @@ mod tests {
         let status = manager.status();
         assert!(status.nodes.iter().all(|node| node.avg_latency_ms.is_some()));
         assert!(status.nodes.iter().all(|node| node.success_count >= 1));
+    }
+
+    #[test]
+    fn builtin_capabilities_use_utf16_and_language_codes() {
+        assert!(builtin_compatible(&json!({"text":"😀".repeat(750),"source_lang":"AUTO","target_lang":"ZH-HANT"})));
+        assert!(!builtin_compatible(&json!({"text":"😀".repeat(751),"target_lang":"ZH"})));
+        assert!(!builtin_compatible(&json!({"text":"hello","target_lang":"TL"})));
+        assert!(!builtin_compatible(&json!({"text":"hello","target_lang":"ZH","tag_handling":"html"})));
+    }
+
+    #[tokio::test]
+    async fn builtin_survives_sync_and_incompatible_requests_skip_it() {
+        let remote = mock_node(StatusCode::OK, json!({"code":"200","data":"remote"})).await;
+        let local = mock_node(StatusCode::OK, json!({"code":200,"data":"local"})).await;
+        let port = Url::parse(&local).unwrap().port().unwrap();
+        let manager = DeepLxManager::new();
+        manager.set_builtin(Some((port, "private-token".to_string())));
+        assert!(manager.status().enabled);
+        let first = manager.translate_text("hello", "EN", "ZH").await.unwrap();
+        assert_eq!(first.node_id, BUILTIN_DLX_ID);
+        manager.apply_config(DeepLxConfig {
+            enabled: true, nodes: vec![node("remote", remote)], ..DeepLxConfig::default()
+        }, 1).unwrap();
+        let result = manager.translate_text(&"x".repeat(1501), "EN", "ZH").await.unwrap();
+        assert_eq!(result.node_id, "remote");
+        assert_eq!(result.response["code"], 200);
+        assert_eq!(manager.status().nodes.iter().find(|n| n.id == BUILTIN_DLX_ID).unwrap().failure_count, 0);
+        manager.apply_config(DeepLxConfig::default(), 2).unwrap();
+        assert!(manager.status().enabled);
+        manager.set_builtin(None);
+        assert!(!manager.status().enabled);
     }
 
     #[test]
