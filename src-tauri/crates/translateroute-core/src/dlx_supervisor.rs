@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 pub const DLX_REVISION: &str = "862881f03a499572c2683742590430cbcc2ac9a7";
 
-#[derive(Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DlxStatus {
     pub enabled: bool,
     pub state: String,

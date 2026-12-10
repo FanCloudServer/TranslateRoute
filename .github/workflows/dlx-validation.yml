@@ -1,0 +1,73 @@
+name: DLX validation
+
+on:
+  pull_request:
+    paths:
+      - 'src-tauri/**'
+      - 'src/**'
+      - 'sidecar/**'
+      - 'scripts/**'
+      - 'third_party/**'
+      - '.github/workflows/dlx-validation.yml'
+      - '.github/workflows/release.yml'
+  push:
+    branches: ['feat/dlx-builtin-service']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core-and-sidecar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.0'
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: cargo test --manifest-path src-tauri/crates/translateroute-core/Cargo.toml
+      - run: cargo clippy --manifest-path src-tauri/crates/translateroute-core/Cargo.toml --all-targets -- -D warnings
+      - run: python scripts/prepare-dlx.py --target x86_64-unknown-linux-gnu
+      - run: python scripts/smoke-dlx.py src-tauri/binaries/translateroute-dlx-x86_64-unknown-linux-gnu
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.0'
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python scripts/prepare-dlx.py --target "${{ matrix.target }}"
+      - if: runner.os == 'Windows'
+        run: python scripts/smoke-dlx.py src-tauri/binaries/translateroute-dlx-x86_64-pc-windows-msvc.exe
+      - run: npm ci
+      - run: npm run build
+      - run: npm run tauri build -- --debug --no-bundle --target "${{ matrix.target }}"
