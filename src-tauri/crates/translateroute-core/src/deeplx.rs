@@ -187,7 +187,6 @@ struct NodeStats {
     failure_count: u64,
     consecutive_failures: u32,
     in_flight: u32,
-    cooldown_until: Option<DateTime<Utc>>,
     last_success_at: Option<DateTime<Utc>>,
     last_error: Option<String>,
 }
