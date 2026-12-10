@@ -103,7 +103,7 @@ jobs:
           tagName: v__VERSION__
           releaseName: "TranslateRoute v__VERSION__"
           releaseBody: |
-            TranslateRoute v0.1.5 — DeepLX node pool.
+            TranslateRoute v0.1.6 — DeepLX node pool.
 
             - Sync DeepLX nodes from the management panel; inspect node health and test translation in the desktop app.
             - Automatically select nodes by latency and fail over with cooldown after errors.

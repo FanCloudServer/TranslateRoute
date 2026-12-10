@@ -542,7 +542,7 @@ async fn save_settings(
 
 
 #[tauri::command]
-async fn get_deeplx_status(state: State<'_, AppRuntime>) -> DeepLxPanelView {
+fn get_deeplx_status(state: State<'_, AppRuntime>) -> DeepLxPanelView {
     let status = state.runtime.status();
     DeepLxPanelView {
         config: state.runtime.deeplx_status(),
